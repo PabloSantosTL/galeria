@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="theme-color" content="#101010" />
+<title>Arquivo — Eventos</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap');
+  :root {
+    color-scheme: dark;
+    --bg: #101010;
+    --panel: #171717;
+    --muted: #929292;
+    --line: rgba(255,255,255,.12);
+    --white: #f3f3f0;
+    --accent: #d8ff64;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--white); }
+  body { font-family: 'DM Sans', sans-serif; overflow-x: hidden; }
+  button { font: inherit; }
+  .app { min-height: 100vh; display: flex; flex-direction: column; padding: 0 4.6vw; }
+  .topbar { height: 82px; flex: 0 0 82px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--line); position: relative; z-index: 5; }
+  .brand { display: flex; align-items: center; gap: 13px; min-width: 0; }
+  .brand-mark { width: 30px; height: 30px; border: 1px solid rgba(255,255,255,.65); border-radius: 50%; display: grid; place-items: center; position: relative; }
+  .brand-mark::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 14px rgba(216,255,100,.5); }
+  .brand-name { font: 800 14px Manrope, sans-serif; letter-spacing: .16em; text-transform: uppercase; }
+  .brand-sub { color: var(--muted); font-size: 10px; letter-spacing: .15em; margin-top: 3px; text-transform: uppercase; }
+  .top-actions { display: flex; align-items: center; gap: 10px; }
+  .button { height: 42px; display: inline-flex; gap: 9px; align-items: center; justify-content: center; padding: 0 16px; border: 1px solid rgba(255,255,255,.26); border-radius: 3px; color: var(--white); background: rgba(255,255,255,.035); cursor: pointer; transition: background .2s, border-color .2s, transform .2s; font-size: 12px; font-weight: 600; letter-spacing: .02em; }
+  .button:hover { background: rgba(255,255,255,.11); border-color: rgba(255,255,255,.55); }
+  .button:active { transform: scale(.98); }
+  .button.primary { color: #111; background: var(--accent); border-color: var(--accent); }
+  .button.primary:hover { background: #e4ff91; }
+  .button:disabled { opacity: .35; cursor: not-allowed; }
+  .button svg { width: 15px; height: 15px; flex: 0 0 auto; }
+  .folder-input { display: none; }
+
+  .intro { display: flex; align-items: center; justify-content: space-between; padding: 22px 0 16px; gap: 20px; }
+  .eyebrow { color: var(--accent); font-size: 10px; font-weight: 700; letter-spacing: .2em; text-transform: uppercase; }
+  .intro-title { margin: 7px 0 0; font: 600 clamp(19px, 2vw, 26px) Manrope, sans-serif; letter-spacing: -.04em; }
+  .intro-title span { color: #777; font-weight: 400; }
+  .folder-status { color: var(--muted); text-align: right; font-size: 11px; line-height: 1.6; max-width: 42%; overflow-wrap: anywhere; }
+
+  .stage { flex: 1 0 auto; min-height: 420px; height: min(59vh, 660px); max-height: 690px; position: relative; overflow: hidden; background: #1b1b1b; border: 1px solid rgba(255,255,255,.08); isolation: isolate; }
+  .stage.empty { display: grid; place-items: center; }
+  .stage-backdrop { position: absolute; inset: -30px; z-index: -3; background-position: center; background-size: cover; filter: blur(28px) brightness(.33) saturate(.72); transform: scale(1.12); opacity: .75; transition: background-image .35s ease; }
+  .stage-image { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; padding: 24px 4vw 35px; z-index: -2; transition: opacity .25s ease, transform .45s ease; }
+  .stage-shade { position: absolute; inset: 0; z-index: -1; background: linear-gradient(90deg, rgba(9,9,9,.88) 0%, rgba(9,9,9,.55) 32%, rgba(9,9,9,.05) 72%), linear-gradient(0deg, rgba(8,8,8,.62), transparent 43%); pointer-events: none; }
+  .stage-copy { position: absolute; left: clamp(24px, 5vw, 76px); bottom: clamp(28px, 5.4vw, 74px); max-width: min(51%, 610px); z-index: 1; pointer-events: none; }
+  .stage-kicker { color: var(--accent); font-size: 10px; font-weight: 700; letter-spacing: .22em; text-transform: uppercase; display: flex; gap: 12px; align-items: center; }
+  .stage-kicker::before { content: ''; display: inline-block; width: 25px; height: 1px; background: var(--accent); }
+  .file-title { font: 800 clamp(26px, 4.2vw, 58px)/1.06 Manrope, sans-serif; letter-spacing: -.055em; overflow-wrap: anywhere; margin: 16px 0 13px; text-shadow: 0 2px 28px rgba(0,0,0,.25); }
+  .file-date { font-size: 12px; color: rgba(255,255,255,.72); letter-spacing: .02em; display: flex; align-items: center; gap: 9px; }
+  .file-date svg { width: 14px; height: 14px; opacity: .8; }
+  .stage-side { position: absolute; right: clamp(22px, 4vw, 58px); bottom: 33px; display: flex; align-items: center; gap: 18px; z-index: 2; }
+  .counter { font: 500 12px Manrope, sans-serif; letter-spacing: .12em; color: rgba(255,255,255,.72); min-width: 68px; text-align: right; }
+  .counter strong { color: var(--white); font-size: 17px; font-weight: 600; }
+  .arrow-group { display: flex; gap: 8px; }
+  .arrow { width: 44px; height: 44px; display: grid; place-items: center; border: 1px solid rgba(255,255,255,.48); background: rgba(8,8,8,.2); color: white; border-radius: 50%; cursor: pointer; transition: .2s; backdrop-filter: blur(8px); }
+  .arrow:hover { color: #111; background: var(--accent); border-color: var(--accent); }
+  .arrow:disabled { opacity: .25; cursor: default; }
+  .arrow svg { width: 17px; height: 17px; }
+  .empty-state { max-width: 490px; text-align: center; padding: 36px 28px; }
+  .empty-icon { width: 62px; height: 62px; display: grid; place-items: center; border: 1px solid rgba(255,255,255,.24); border-radius: 50%; margin: 0 auto 24px; color: var(--accent); }
+  .empty-icon svg { width: 24px; height: 24px; }
+  .empty-state h2 { font: 700 clamp(23px,3vw,34px) Manrope,sans-serif; letter-spacing: -.045em; margin: 0 0 11px; }
+  .empty-state p { margin: 0 auto 22px; color: var(--muted); font-size: 13px; line-height: 1.7; max-width: 390px; }
+  .empty-state .button { pointer-events: auto; }
+
+  .filmstrip-head { padding: 20px 0 11px; display: flex; align-items: center; justify-content: space-between; gap: 18px; }
+  .filmstrip-label { color: #aaa; font-size: 10px; font-weight: 700; letter-spacing: .19em; text-transform: uppercase; }
+  .sort-note { color: #666; font-size: 10px; letter-spacing: .08em; text-transform: uppercase; }
+  .filmstrip { display: flex; gap: 10px; overflow-x: auto; overflow-y: hidden; padding: 0 0 15px; scrollbar-width: thin; scrollbar-color: #555 transparent; min-height: 106px; scroll-behavior: smooth; }
+  .thumb { position: relative; flex: 0 0 142px; height: 88px; border: 1px solid rgba(255,255,255,.12); padding: 0; background: #222; overflow: hidden; cursor: pointer; text-align: left; opacity: .58; transition: opacity .2s, border-color .2s, transform .2s; }
+  .thumb:hover { opacity: .9; transform: translateY(-2px); }
+  .thumb.active { border: 2px solid var(--accent); opacity: 1; }
+  .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .thumb::after { content: ''; position: absolute; inset: 35% 0 0; background: linear-gradient(transparent, rgba(0,0,0,.78)); }
+  .thumb-name { position: absolute; z-index: 1; left: 9px; right: 8px; bottom: 7px; font-size: 9px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: white; }
+  .thumb-index { position: absolute; top: 7px; left: 8px; z-index: 1; color: white; font: 600 9px Manrope,sans-serif; text-shadow: 0 1px 5px #000; }
+  .bottomline { border-top: 1px solid var(--line); padding: 12px 0 15px; color: #686868; font-size: 10px; display: flex; justify-content: space-between; gap: 12px; letter-spacing: .06em; }
+  .bottomline span:last-child { text-align: right; }
+  .progress { position: absolute; height: 2px; background: rgba(255,255,255,.13); left: 0; right: 0; bottom: 0; }
+  .progress > div { width: 0; height: 100%; background: var(--accent); transition: width .3s; }
+  .toast { position: fixed; left: 50%; bottom: 28px; transform: translate(-50%, 15px); opacity: 0; pointer-events: none; background: #e8e8e3; color: #111; padding: 11px 16px; font-size: 12px; font-weight: 600; z-index: 20; transition: .25s; box-shadow: 0 8px 32px rgba(0,0,0,.3); }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); }
+  .loading { position: absolute; inset: 0; display: none; place-items: center; background: rgba(10,10,10,.78); z-index: 4; font-size: 12px; letter-spacing: .1em; color: var(--accent); }
+  .loading.show { display: grid; }
+  @media (max-width: 700px) {
+    .app { padding: 0 18px; }
+    .topbar { height: 70px; flex-basis: 70px; }
+    .brand-sub { display: none; }
+    .top-actions { gap: 6px; }
+    .button { height: 39px; padding: 0 11px; font-size: 11px; }
+    .button .button-label { display: none; }
+    .button svg { width: 17px; height: 17px; }
+    .intro { padding: 18px 0 13px; align-items: flex-end; }
+    .folder-status { max-width: 45%; font-size: 10px; }
+    .stage { min-height: 490px; height: 65vh; }
+    .stage-image { padding: 12px 0 115px; object-position: center center; }
+    .stage-shade { background: linear-gradient(0deg, rgba(8,8,8,.9) 0%, rgba(8,8,8,.48) 42%, rgba(8,8,8,.05) 100%); }
+    .stage-copy { left: 22px; right: 20px; bottom: 88px; max-width: none; }
+    .file-title { font-size: clamp(25px, 8vw, 42px); margin: 11px 0 8px; }
+    .stage-side { right: 17px; bottom: 17px; gap: 10px; }
+    .arrow { width: 38px; height: 38px; }
+    .counter { min-width: 54px; font-size: 10px; }
+    .counter strong { font-size: 14px; }
+    .thumb { flex-basis: 117px; height: 76px; }
+    .filmstrip-head { padding-top: 16px; }
+    .bottomline { font-size: 9px; }
+    .empty-state { padding: 26px 20px; }
+  }
+
+  .events-main { padding: 30px 0 70px; }
+  .events-lead { color: var(--muted); font-size: 13px; line-height: 1.7; max-width: 540px; margin-top: 10px; }
+  .event-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 250px), 1fr)); gap: 12px; margin-top: 32px; }
+  .event-card { min-height: 154px; padding: 22px; border: 1px solid var(--line); background: linear-gradient(145deg, #1d1d1d, #141414); color: var(--white); text-decoration: none; display: flex; flex-direction: column; justify-content: space-between; transition: border-color .2s, transform .2s, background .2s; }
+  .event-card:hover { border-color: var(--accent); transform: translateY(-3px); background: #202020; }
+  .event-card small { color: var(--accent); font-size: 9px; font-weight: 700; letter-spacing: .18em; text-transform: uppercase; }
+  .event-card strong { font: 700 clamp(20px, 2.5vw, 27px)/1.15 Manrope, sans-serif; letter-spacing: -.04em; overflow-wrap: anywhere; }
+  .event-card span { color: #777; font-size: 10px; letter-spacing: .08em; text-transform: uppercase; }
+  .listing-message { color: var(--muted); font-size: 13px; padding: 30px 0; }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="brand"><div class="brand-mark" aria-hidden="true"></div><div><div class="brand-name">Arquivo</div><div class="brand-sub">Galeria fotográfica</div></div></div>
+    <div class="top-actions"><span class="eyebrow">Coleção de eventos</span></div>
+  </header>
+  <main class="events-main">
+    <div class="eyebrow">Arquivo pessoal / Galerias</div>
+    <h1 class="intro-title">Cada história, <span>um registro.</span></h1>
+    <p class="events-lead">Escolha um evento para abrir sua sequência de fotografias, organizada da mais antiga para a mais recente.</p>
+    <section class="event-grid" id="eventGrid" aria-label="Eventos"></section>
+    <p class="listing-message" id="listingMessage">Carregando eventos...</p>
+  </main>
+  <footer class="bottomline"><span>ARQUIVO FOTOGRÁFICO</span><span>GITHUB PAGES</span></footer>
+</div>
+<script>
+(() => {
+  const OWNER = 'pablosantostl';
+  const REPO = 'galeria';
+  const BASE_PATH = '/galeria';
+  const grid = document.getElementById('eventGrid');
+  const message = document.getElementById('listingMessage');
+  const titleCase = (slug) => slug.replace(/[-_]+/g, ' ').trim().split(/\s+/).map((word, i) => {
+    const lower = word.toLocaleLowerCase('pt-BR');
+    return i && ['da','de','do','das','dos','e'].includes(lower) ? lower : lower.charAt(0).toLocaleUpperCase('pt-BR') + lower.slice(1);
+  }).join(' ');
+  async function loadEvents() {
+    try {
+      const url = `https://api.github.com/repos/${OWNER}/${REPO}/contents/`;
+      const response = await fetch(url, { headers: { Accept: 'application/vnd.github+json' } });
+      if (!response.ok) throw new Error(response.status === 404 ? 'O repositório galeria não foi encontrado ou não é público.' : `O GitHub respondeu com erro (${response.status}).`);
+      const entries = await response.json();
+      const ignored = new Set(['.github', '.git', 'assets', 'css', 'js', 'img', 'images']);
+      const folders = entries.filter((entry) => entry.type === 'dir' && !entry.name.startsWith('.') && !ignored.has(entry.name.toLowerCase()))
+        .sort((a,b) => a.name.localeCompare(b.name, 'pt-BR', { numeric: true, sensitivity: 'base' }));
+      grid.replaceChildren();
+      if (!folders.length) {
+        message.textContent = 'Nenhum evento encontrado. Crie uma pasta para cada evento diretamente na raiz do repositório galeria.';
+        return;
+      }
+      folders.forEach((folder, index) => {
+        const link = document.createElement('a');
+        link.className = 'event-card';
+        link.href = `${BASE_PATH}/${encodeURIComponent(folder.name)}`;
+        const number = document.createElement('small');
+        number.textContent = `EVENTO ${(index + 1).toString().padStart(2, '0')}`;
+        const name = document.createElement('strong');
+        name.textContent = titleCase(folder.name);
+        const open = document.createElement('span');
+        open.textContent = 'Abrir galeria  ↗';
+        link.append(number, name, open);
+        grid.append(link);
+      });
+      message.textContent = `${folders.length} ${folders.length === 1 ? 'evento disponível' : 'eventos disponíveis'}.`;
+    } catch (error) {
+      message.textContent = `${error.message} Confira se o repositório é público.`;
+    }
+  }
+  loadEvents();
+})();
+</script>
+</body>
+</html>
