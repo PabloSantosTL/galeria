@@ -26,7 +26,7 @@ A pasta raiz precisa estar compartilhada como **Qualquer pessoa com o link — L
 ## Cache e carregamento
 
 - A lista de eventos e de fotos fica salva no navegador (localStorage). Na segunda visita a galeria abre na hora e atualiza em segundo plano; se algo mudou no Drive, a lista é refeita sem perder a foto atual.
-- As fotos recebem uma miniatura pequena e borrada como placeholder; em seguida, a foto original é carregada diretamente, sem exibir uma versão intermediária. A foto atual e as vizinhas têm prioridade.
+- As fotos recebem uma miniatura pequena e borrada como placeholder; em seguida, a foto original é carregada diretamente, sem exibir uma versão intermediária. O placeholder usa o mesmo ajuste (cover ou contain) da foto final, preservando exatamente seu enquadramento e suas proporções. A foto atual e as vizinhas têm prioridade.
 - As imagens ficam no cache do próprio navegador.
 - Fotos com formato muito diferente da tela aparecem inteiras sobre um fundo borrado; as demais preenchem a tela.
 

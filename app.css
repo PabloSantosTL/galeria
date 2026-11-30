@@ -19,7 +19,8 @@ body.view{position:fixed;inset:0;width:100%;overflow:hidden}
 .bg img.in{opacity:1}
 .bg img.now{transition:none}
 .bg img.t0{filter:blur(22px);transform:scale(1.15)}
-.bg.contain img.t1,.bg.contain img.t2{object-fit:contain}
+.bg.contain img.t0,.bg.contain img.t1,.bg.contain img.t2{object-fit:contain}
+.bg.contain img.t0{transform:none}
 .veil{position:absolute;inset:0;z-index:1;pointer-events:none;background:linear-gradient(180deg,rgba(0,0,0,.28),transparent 20%),linear-gradient(rgba(51,51,51,.35),rgba(51,51,51,.35)),linear-gradient(0deg,rgba(0,0,0,.4),transparent 45%)}
 
 .dl{position:absolute;z-index:20;top:calc(var(--sat) + 24px);right:calc(var(--pad) - 10px);width:46px;height:46px;display:grid;place-items:center;opacity:.85;transition:opacity .3s,transform .3s;filter:drop-shadow(0 1px 6px rgba(0,0,0,.35))}
