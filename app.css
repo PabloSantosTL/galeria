@@ -15,13 +15,20 @@ body.view{position:fixed;inset:0;width:100%;overflow:hidden}
 .bgs{position:absolute;inset:0;background:#2a2a2a;overflow:hidden}
 .bg{position:absolute;inset:0;opacity:0;transform:scale(1.05);transition:opacity .9s var(--ease),transform 1.8s var(--ease);pointer-events:none}
 .bg.on{opacity:1;transform:none}
-.bg img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .7s ease}
-.bg img.in{opacity:1}
-.bg img.now{transition:none}
-.bg img.t0{filter:blur(22px);transform:scale(1.15)}
-.bg.contain img.t0,.bg.contain img.t1,.bg.contain img.t2{object-fit:contain}
-.bg.contain img.t0{transform:none}
-.veil{position:absolute;inset:0;z-index:1;pointer-events:none;background:linear-gradient(180deg,rgba(0,0,0,.28),transparent 20%),linear-gradient(rgba(51,51,51,.35),rgba(51,51,51,.35)),linear-gradient(0deg,rgba(0,0,0,.4),transparent 45%)}
+/* Camada de fundo: uma miniatura independente, ampliada e muito desfocada. */
+.bg .ambient{position:absolute;inset:-8%;width:116%;height:116%;object-fit:cover;filter:blur(48px);transform:scale(1.16);opacity:0;transition:opacity .9s ease;}
+.bg .ambient.in{opacity:1}
+.bg .ambient.out{opacity:0}
+/* A fotografia principal sempre usa contain: nenhuma proporção é cortada. */
+.bg .photo{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;opacity:0;transition:opacity .85s ease;}
+.bg .photo.in{opacity:1}
+.bg .photo.now{transition:none}
+/* Miniatura temporária por cima do original; sai em fade quando o original aparece. */
+.bg .photo.t0{z-index:2;filter:blur(10px);transform:scale(1.006);opacity:1;transition:opacity .9s ease;}
+.bg .photo.t0.in{opacity:1}
+.bg .photo.t0.out{opacity:0}
+.bg .photo.t2{z-index:1;filter:none}
+.veil{position:absolute;inset:0;z-index:3;pointer-events:none;background:none}
 
 .dl{position:absolute;z-index:20;top:calc(var(--sat) + 24px);right:calc(var(--pad) - 10px);width:46px;height:46px;display:grid;place-items:center;opacity:.85;transition:opacity .3s,transform .3s;filter:drop-shadow(0 1px 6px rgba(0,0,0,.35))}
 .dl svg{width:22px;height:22px;stroke:currentColor;fill:none;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
@@ -80,7 +87,7 @@ body.view{position:fixed;inset:0;width:100%;overflow:hidden}
  .kick{margin-bottom:14px;font-size:10px}
  .copy p{margin-top:12px;font-size:13px}
  .bar{display:block}
- .veil{background:linear-gradient(180deg,rgba(0,0,0,.3),transparent 20%),linear-gradient(rgba(51,51,51,.3),rgba(51,51,51,.3)),linear-gradient(0deg,rgba(0,0,0,.65),transparent 55%)}
+ .veil{background:none}
  .dl{top:calc(var(--sat) + 14px)}
  .toast{bottom:calc(92px + var(--sab))}
 }

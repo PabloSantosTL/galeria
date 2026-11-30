@@ -317,7 +317,10 @@
     }
     throw new Error('image');
   }
-  function reveal(img) { (img.decode ? img.decode() : Promise.reject()).then(() => img.classList.add('in'), () => img.classList.add('in')); }
+  function reveal(img) {
+    const decoded = img.decode ? img.decode().catch(() => {}) : Promise.resolve();
+    return decoded.then(() => img.classList.add('in'));
+  }
 
   /* ---------- visualizador ---------- */
   const state = { photos: [], index: 0, event: null, loading: false, lastFetch: 0 };
@@ -329,11 +332,6 @@
   const MAXC = 6, MAXHQ = 3;
   let activeCard = null;
 
-  const isContain = (p) => {
-    if (!p.w || !p.h) return false;
-    const r = (p.w / p.h) / (innerWidth / innerHeight);
-    return r < 0.62 || r > 1.6;   // formato muito diferente da tela: mostra inteira, sobre o fundo borrado
-  };
   const near = (a, b, n) => { const d = Math.abs(a - b); return Math.min(d, n - d) <= 1; };
 
   function rank(task) {
@@ -426,6 +424,30 @@
     });
     pump();
   }
+  function updateAmbient(k) {
+    const s = win.get(k), r = state.photos[k]?.tiers[0];
+    if (!s || !r || s.ambientUrl === r.url) return;
+    const img = document.createElement('img');
+    img.className = 'ambient'; img.alt = ''; img.draggable = false; img.decoding = 'async';
+    let handled = false;
+    img.onload = () => {
+      if (handled) return;
+      handled = true;
+      if (win.get(k) !== s) return;
+      const previous = s.ambient;
+      s.ambient = img; s.ambientTier = 0; s.ambientUrl = r.url;
+      requestAnimationFrame(() => img.classList.add('in'));
+      if (previous) {
+        previous.classList.remove('in'); previous.classList.add('out');
+        setTimeout(() => previous.remove(), 1000);
+      }
+    };
+    img.onerror = () => img.remove();
+    img.src = r.url;
+    if (img.complete && img.naturalWidth) img.onload();
+    s.el.insertBefore(img, s.el.firstChild);
+  }
+
   function onTier(k, t) {
     if (t !== 1 && win.has(k)) addLayer(k, t, true);
     setCard(k);
@@ -434,22 +456,34 @@
 
   function addLayer(k, t, animate) {
     const s = win.get(k), r = state.photos[k]?.tiers[t];
-    if (!s || !r || s.t[t] || s.t.some((v, j) => v && j > t)) return;
+    if (!s || !r) return;
+    // A miniatura sempre alimenta o fundo, mas nunca cobre um original já pronto.
+    if (t === 0) updateAmbient(k);
+    if (s.t[t] || s.t.some((v, j) => v && j > t)) return;
     s.t[t] = true;
     const img = document.createElement('img');
-    img.className = 't' + t; img.alt = ''; img.draggable = false; img.decoding = 'async'; img.src = r.url;
+    img.className = 'photo t' + t; img.alt = ''; img.draggable = false; img.decoding = 'async'; img.src = r.url;
     s.el.appendChild(img);
-    if (!animate) { img.classList.add('in', 'now'); return; }
-    reveal(img);
-    if (t === 2) setTimeout(() => s.el.querySelectorAll('img.t0,img.t1').forEach((e) => e.remove()), 900);
+    if (!animate) {
+      img.classList.add('in', 'now');
+      if (t === 2) s.el.querySelectorAll('.photo.t0,.photo.t1').forEach((e) => e.remove());
+      return;
+    }
+    reveal(img).then(() => {
+      if (t !== 2 || win.get(k) !== s) return;
+      const placeholder = s.el.querySelector('.photo.t0,.photo.t1');
+      if (!placeholder) return;
+      placeholder.classList.add('out');
+      setTimeout(() => placeholder.remove(), 1000);
+    });
   }
   function ensureSlide(k) {
     if (win.has(k)) return;
     const p = state.photos[k];
     const el = document.createElement('div');
-    el.className = 'bg' + (isContain(p) ? ' contain' : '');
+    el.className = 'bg';
     $('bgs').insertBefore(el, $('bgs').querySelector('.veil'));
-    win.set(k, { el, t: [false, false, false] });
+    win.set(k, { el, t: [false, false, false], ambient: null, ambientTier: -1, ambientUrl: '' });
     if (p.tiers[0]) addLayer(k, 0, false);
     const best = p.tiers[2] ? 2 : p.tiers[1] ? 1 : -1;
     if (best > 0) addLayer(k, best, false);
@@ -605,8 +639,6 @@
       const rect = v.getBoundingClientRect();
       go(state.index + (e.clientX < rect.left + rect.width / 2 ? -1 : 1));
     });
-    let rt;
-    addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(() => win.forEach((s, k) => s.el.classList.toggle('contain', isContain(state.photos[k]))), 150); });
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden && state.photos.length && Date.now() - state.lastFetch > 12e4) loadGallery(true);
     });
