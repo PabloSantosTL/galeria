@@ -122,6 +122,7 @@
       <div><div class="brand-name">Arquivo</div><div class="brand-sub">Galeria fotográfica</div></div>
     </div>
     <div class="top-actions">
+      <a class="button" href="/galeria/" title="Voltar aos eventos"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="m15 18-6-6 6-6"/></svg><span class="button-label">Eventos</span></a>
       <button class="button" id="refreshBtn" type="button" title="Atualizar lista de imagens">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M5.6 9A7 7 0 0 1 18 6l2 6M4 12l2 6a7 7 0 0 0 12.4-3"/></svg>
         <span class="button-label">Atualizar</span>
@@ -135,7 +136,7 @@
 
   <div class="intro">
     <div><div class="eyebrow">Coleção pessoal / Linha do tempo</div><h1 class="intro-title"><span class="event-name" id="eventHeading">Evento</span> <span>em sequência.</span></h1></div>
-    <div class="folder-status" id="folderStatus">Conectando ao repositório<br>As imagens serão carregadas automaticamente.</div>
+    <div class="folder-status" id="folderStatus">Conectando ao Google Drive<br>As imagens serão carregadas automaticamente.</div>
   </div>
 
   <main class="stage empty" id="stage">
@@ -161,10 +162,10 @@
     <div class="empty-state" id="emptyState">
       <div class="empty-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg></div>
       <h2 id="emptyTitle">Um lugar para suas imagens.</h2>
-      <p id="emptyMessage">As fotos que estiverem na mesma pasta deste site serão encontradas automaticamente pelo GitHub.</p>
+      <p id="emptyMessage">As fotografias da pasta deste evento serão carregadas diretamente do Google Drive.</p>
       <button class="button primary" id="emptyRefreshBtn" type="button">Tentar novamente</button>
     </div>
-    <div class="loading" id="loading">BUSCANDO IMAGENS NO REPOSITÓRIO...</div>
+    <div class="loading" id="loading">BUSCANDO IMAGENS NO GOOGLE DRIVE...</div>
     <div class="progress"><div id="progressBar"></div></div>
   </main>
 
@@ -173,147 +174,117 @@
     <div class="sort-note">Mais antigas <span aria-hidden="true">→</span> recentes</div>
   </div>
   <nav class="filmstrip" id="filmstrip" aria-label="Miniaturas das fotos"></nav>
-  <footer class="bottomline"><span id="bottomFolder">AGUARDANDO REPOSITÓRIO</span><span>ORDENADO PELA DATA DA FOTO</span></footer>
+  <footer class="bottomline"><span id="bottomFolder">AGUARDANDO GOOGLE DRIVE</span><span>ORDENADO PELA DATA DA FOTO</span></footer>
 </div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script src="/galeria/config.js"></script>
 <script>
 (() => {
-  // O repositório chama-se "galeria". Cada pasta na raiz representa um evento.
-  const GITHUB_CONFIG = {
-    owner: 'pablosantostl',
-    repo: 'galeria',
-    basePath: '/galeria'
-  };
+  'use strict';
 
+  const CONFIG = window.GALERIA_CONFIG || {};
+  const DRIVE_API = 'https://www.googleapis.com/drive/v3';
+  const BASE_PATH = '/galeria';
+  const IMAGE_EXT = /\.(jpe?g|png|webp|gif|bmp|avif|tiff?)$/i;
+  const FOLDER_MIME = 'application/vnd.google-apps.folder';
   const $ = (id) => document.getElementById(id);
-  const state = { photos: [], index: 0, folderName: '', loading: false, repo: null };
-  const imageExtensions = /\.(jpe?g|png|webp|gif|bmp|avif|svg|tiff?)$/i;
-  const apiBase = 'https://api.github.com';
 
-  function getRepositoryConfig() {
-    const parts = decodeURIComponent(location.pathname).split('/').filter(Boolean);
-    const base = GITHUB_CONFIG.basePath.split('/').filter(Boolean);
-    const eventSlug = parts[base.length] || '';
-    if (!eventSlug || eventSlug.toLowerCase() === 'index.html') {
-      throw new Error('Evento não informado. Abra um endereço no formato /galeria/nome-do-evento.');
+  const state = { photos: [], index: 0, event: null, loading: false };
+
+  function configError() {
+    if (!CONFIG.apiKey || !CONFIG.rootFolderId) {
+      throw new Error('A configuração do Drive está incompleta. Confira o arquivo config.js.');
     }
-    return {
-      owner: GITHUB_CONFIG.owner,
-      repo: GITHUB_CONFIG.repo,
-      eventSlug,
-      path: eventSlug
-    };
   }
 
-  function humanizeSlug(slug) {
+  function slugify(value) {
+    return String(value || '')
+      .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase().trim()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '');
+  }
+
+  function titleCase(slug) {
     const minor = new Set(['da', 'de', 'do', 'das', 'dos', 'e']);
-    return slug.replace(/[-_]+/g, ' ').trim().split(/\s+/).map((word, index) => {
+    return String(slug || '').replace(/[-_]+/g, ' ').trim().split(/\s+/).map((word, i) => {
       const lower = word.toLocaleLowerCase('pt-BR');
-      return index > 0 && minor.has(lower) ? lower : lower.charAt(0).toLocaleUpperCase('pt-BR') + lower.slice(1);
+      return i && minor.has(lower) ? lower : lower.charAt(0).toLocaleUpperCase('pt-BR') + lower.slice(1);
     }).join(' ');
   }
 
-  function apiPath(path) {
-    return path ? path.split('/').map(encodeURIComponent).join('/') : '';
+  function eventSlugFromPath() {
+    const path = decodeURIComponent(location.pathname).replace(/\/+$/, '');
+    const base = BASE_PATH.replace(/\/+$/, '');
+    if (path === base || path === `${base}/index.html` || path === '') return '';
+    if (!path.startsWith(`${base}/`)) return '';
+    return path.slice(base.length + 1).split('/').filter(Boolean)[0] || '';
   }
 
-  async function githubFetch(url) {
-    const response = await fetch(url, { headers: { Accept: 'application/vnd.github+json' } });
-    if (response.status === 403) {
-      const remaining = response.headers.get('X-RateLimit-Remaining');
-      if (remaining === '0') throw new Error('O limite temporário de consultas do GitHub foi atingido. Aguarde um pouco e atualize a página.');
+  function apiErrorMessage(status, payload) {
+    const message = payload?.error?.message || '';
+    const reason = payload?.error?.errors?.[0]?.reason || '';
+    if (/API key not valid|keyInvalid/i.test(message + reason)) {
+      return 'A chave da API é inválida. Confira o valor em config.js.';
     }
-    if (response.status === 404) throw new Error('Repositório ou pasta não encontrados. Confira se o repositório é público e se o site está na pasta correta.');
-    if (!response.ok) throw new Error(`O GitHub respondeu com erro (${response.status}).`);
-    return response;
+    if (/API_KEY_HTTP_REFERRER_BLOCKED|referer|referrer/i.test(message + reason)) {
+      return 'O Google bloqueou esta chave por causa da restrição de site. Adicione https://pablosantostl.github.io/* nas restrições HTTP.';
+    }
+    if (/accessNotConfigured|has not been used|disabled/i.test(message + reason)) {
+      return 'A Google Drive API não está ativada no projeto associado a esta chave.';
+    }
+    if (status === 403) {
+      return 'Acesso negado. Confira se a pasta do Drive está compartilhada como “Qualquer pessoa com o link — Leitor” e se a chave permite a Google Drive API.';
+    }
+    if (status === 404) {
+      return 'A pasta não foi encontrada. Confira o ID da pasta raiz em config.js.';
+    }
+    return message || `O Google Drive respondeu com erro (${status}).`;
   }
 
-  function exifDateFromBuffer(buffer) {
-    const view = new DataView(buffer);
-    const ascii = (start, length) => {
-      let out = '';
-      for (let i = 0; i < length && start + i < view.byteLength; i++) out += String.fromCharCode(view.getUint8(start + i));
-      return out;
-    };
-    if (view.byteLength < 4 || view.getUint16(0, false) !== 0xFFD8) return null;
-    let offset = 2;
-    while (offset + 4 < view.byteLength) {
-      if (view.getUint8(offset) !== 0xFF) break;
-      const marker = view.getUint8(offset + 1);
-      const length = view.getUint16(offset + 2, false);
-      if (length < 2 || offset + 2 + length > view.byteLength) break;
-      if (marker === 0xE1 && ascii(offset + 4, 6) === 'Exif\0\0') {
-        const tiff = offset + 10;
-        const endianMark = ascii(tiff, 2);
-        const little = endianMark === 'II';
-        if (!little && endianMark !== 'MM') return null;
-        const u16 = (p) => view.getUint16(p, little);
-        const u32 = (p) => view.getUint32(p, little);
-        if (tiff + 8 > view.byteLength || u16(tiff + 2) !== 42) return null;
-        const readIfd = (ifdOffset) => {
-          const start = tiff + ifdOffset;
-          if (start + 2 > view.byteLength) return {};
-          const count = u16(start);
-          const tags = {};
-          for (let i = 0; i < count; i++) {
-            const p = start + 2 + i * 12;
-            if (p + 12 > view.byteLength) break;
-            const tag = u16(p), type = u16(p + 2), n = u32(p + 4);
-            let valueOffset = p + 8;
-            if (n * (type === 2 ? 1 : type === 3 ? 2 : 4) > 4) valueOffset = tiff + u32(p + 8);
-            if (type === 2 && n > 0 && valueOffset + n <= view.byteLength) tags[tag] = ascii(valueOffset, Math.min(n, 40)).replace(/\0.*$/, '');
-            else if (type === 4 && n === 1) tags[tag] = u32(p + 8);
-          }
-          return tags;
-        };
-        const ifd0 = readIfd(u32(tiff + 4));
-        const exif = ifd0[0x8769] ? readIfd(ifd0[0x8769]) : {};
-        const raw = exif[0x9003] || exif[0x9004] || ifd0[0x0132];
-        if (raw) {
-          const match = raw.match(/^(\d{4}):(\d{2}):(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/);
-          if (match) {
-            const [, y, m, d, h, min, s] = match;
-            const date = new Date(+y, +m - 1, +d, +h, +min, +s);
-            if (!Number.isNaN(date.getTime())) return date;
-          }
-        }
-        return null;
-      }
-      if (marker === 0xDA || marker === 0xD9) break;
-      offset += 2 + length;
-    }
-    return null;
+  async function listChildren(parentId, mimeFilter) {
+    configError();
+    const files = [];
+    let pageToken = '';
+    do {
+      const queryParts = [`'${parentId}' in parents`, 'trashed = false'];
+      if (mimeFilter === 'folders') queryParts.push(`mimeType = '${FOLDER_MIME}'`);
+      if (mimeFilter === 'images') queryParts.push("mimeType contains 'image/'");
+      const params = new URLSearchParams({
+        q: queryParts.join(' and '),
+        pageSize: '1000',
+        supportsAllDrives: 'true',
+        includeItemsFromAllDrives: 'true',
+        orderBy: 'name_natural',
+        fields: 'nextPageToken,files(id,name,mimeType,modifiedTime,webContentLink,thumbnailLink,imageMediaMetadata(time,width,height),size)',
+        key: CONFIG.apiKey
+      });
+      if (pageToken) params.set('pageToken', pageToken);
+      const response = await fetch(`${DRIVE_API}/files?${params.toString()}`);
+      let payload = {};
+      try { payload = await response.json(); } catch (_) {}
+      if (!response.ok) throw new Error(apiErrorMessage(response.status, payload));
+      files.push(...(payload.files || []));
+      pageToken = payload.nextPageToken || '';
+    } while (pageToken);
+    return files;
   }
 
-  async function fetchFileStart(url, maxBytes = 512 * 1024) {
-    const response = await fetch(url, { headers: { Range: `bytes=0-${maxBytes - 1}` } });
-    if (!response.ok || !response.body) return null;
-    const reader = response.body.getReader();
-    const chunks = [];
-    let total = 0;
-    try {
-      while (total < maxBytes) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        const part = value.subarray(0, Math.min(value.length, maxBytes - total));
-        chunks.push(part);
-        total += part.length;
-        if (part.length < value.length || total >= maxBytes) {
-          reader.cancel().catch(() => {});
-          break;
-        }
-      }
-    } finally {
-      try { reader.releaseLock(); } catch (_) {}
+  function parseDate(value) {
+    if (!value) return null;
+    const text = String(value).trim();
+    const exif = text.match(/^(\d{4}):(\d{2}):(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/);
+    if (exif) {
+      const [, y, m, d, h, min, s] = exif;
+      const date = new Date(+y, +m - 1, +d, +h, +min, +s);
+      return Number.isNaN(date.getTime()) ? null : date;
     }
-    const merged = new Uint8Array(total);
-    let offset = 0;
-    for (const chunk of chunks) { merged.set(chunk, offset); offset += chunk.length; }
-    return merged.buffer;
+    const date = new Date(text);
+    return Number.isNaN(date.getTime()) ? null : date;
   }
 
   function dateFromFilename(name) {
-    const match = name.match(/((?:19|20)\d{2})[-_.]?(\d{2})[-_.]?(\d{2})(?:[T _-]?(\d{2})[-_.]?(\d{2})[-_.]?(\d{2}))?/);
+    const match = String(name).match(/((?:19|20)\d{2})[-_.]?(\d{2})[-_.]?(\d{2})(?:[T _-]?(\d{2})[-_.]?(\d{2})[-_.]?(\d{2}))?/);
     if (!match) return null;
     const [, year, month, day, hour = '00', minute = '00', second = '00'] = match;
     const date = new Date(+year, +month - 1, +day, +hour, +minute, +second);
@@ -321,89 +292,90 @@
     return date;
   }
 
-  async function getCommitDate(config, path) {
-    const params = new URLSearchParams({ path, per_page: '1' });
-    const url = `${apiBase}/repos/${encodeURIComponent(config.owner)}/${encodeURIComponent(config.repo)}/commits?${params}`;
-    try {
-      const response = await githubFetch(url);
-      const commits = await response.json();
-      const raw = commits?.[0]?.commit?.author?.date || commits?.[0]?.commit?.committer?.date;
-      const date = raw ? new Date(raw) : null;
-      return date && !Number.isNaN(date.getTime()) ? date : null;
-    } catch (error) {
-      if (String(error.message).includes('limite temporário')) throw error;
-      return null;
-    }
-  }
-
-  async function mapLimit(items, limit, callback) {
-    const results = new Array(items.length);
-    let nextIndex = 0;
-    const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
-      while (true) {
-        const index = nextIndex++;
-        if (index >= items.length) return;
-        results[index] = await callback(items[index], index);
-      }
-    });
-    await Promise.all(workers);
-    return results;
-  }
-
-  async function resolvePhotoDate(item, config) {
-    const cacheKey = `arquivo-gallery:${config.owner}/${config.repo}/${item.path}:${item.sha}`;
-    try {
-      const cached = localStorage.getItem(cacheKey);
-      if (cached) {
-        const parsed = JSON.parse(cached);
-        if (parsed.date) return { date: new Date(parsed.date), source: parsed.source };
-      }
-    } catch (_) {}
-
-    let date = null;
-    let source = '';
-    if (/\.jpe?g$/i.test(item.name)) {
-      try {
-        const buffer = await fetchFileStart(item.download_url);
-        if (buffer) date = exifDateFromBuffer(buffer);
-        if (date) source = 'exif';
-      } catch (_) {}
-    }
-    if (!date) {
-      date = dateFromFilename(item.name);
-      if (date) source = 'filename';
-    }
-    if (!date) {
-      date = await getCommitDate(config, item.path);
-      if (date) source = 'commit';
-    }
-    if (date) {
-      try { localStorage.setItem(cacheKey, JSON.stringify({ date: date.toISOString(), source })); } catch (_) {}
-    }
-    return { date, source };
+  function photoDate(file) {
+    const exif = parseDate(file.imageMediaMetadata?.time);
+    if (exif) return { date: exif, source: 'exif' };
+    const filename = dateFromFilename(file.name);
+    if (filename) return { date: filename, source: 'filename' };
+    const modified = parseDate(file.modifiedTime);
+    if (modified) return { date: modified, source: 'modified' };
+    return { date: null, source: '' };
   }
 
   function formatDate(date) {
     if (!date) return 'Data não disponível';
     return new Intl.DateTimeFormat('pt-BR', { day: '2-digit', month: 'long', year: 'numeric' }).format(date);
   }
+
   function formatDateShort(date) {
     if (!date) return 'Sem data';
     return new Intl.DateTimeFormat('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric' }).format(date);
   }
+
   function pad(value) { return String(value).padStart(2, '0'); }
+
   function showToast(message) {
     const toast = $('toast');
+    if (!toast) return;
     toast.textContent = message;
     toast.classList.add('show');
     clearTimeout(showToast.timer);
     showToast.timer = setTimeout(() => toast.classList.remove('show'), 3200);
   }
 
+  function escapeHtml(value) {
+    return String(value).replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
+  }
+
   function setEmptyMessage(title, message) {
     $('emptyTitle').textContent = title;
     $('emptyMessage').textContent = message;
     $('emptyState').hidden = false;
+  }
+
+  function mediaUrls(file) {
+    const id = encodeURIComponent(file.id);
+    return {
+      view: `https://drive.google.com/uc?export=view&id=${id}`,
+      fallback: `https://www.googleapis.com/drive/v3/files/${id}?alt=media&key=${encodeURIComponent(CONFIG.apiKey)}`,
+      thumb: file.thumbnailLink || `https://drive.google.com/thumbnail?id=${id}&sz=w480`,
+      download: file.webContentLink || `https://drive.google.com/uc?export=download&id=${id}`
+    };
+  }
+
+  async function loadEvents() {
+    const grid = $('eventGrid');
+    const message = $('listingMessage');
+    if (!grid || !message) return;
+    message.textContent = 'Buscando eventos na pasta compartilhada...';
+    grid.replaceChildren();
+    try {
+      const folders = await listChildren(CONFIG.rootFolderId, 'folders');
+      const events = folders
+        .filter((folder) => folder.name && slugify(folder.name))
+        .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR', { numeric: true, sensitivity: 'base' }));
+      if (!events.length) {
+        message.textContent = 'Nenhum evento encontrado. Crie uma subpasta dentro da pasta compartilhada “galeria” no Google Drive.';
+        return;
+      }
+      events.forEach((folder, index) => {
+        const slug = slugify(folder.name);
+        const link = document.createElement('a');
+        link.className = 'event-card';
+        link.href = `${BASE_PATH}/${encodeURIComponent(slug)}`;
+        const number = document.createElement('small');
+        number.textContent = `EVENTO ${String(index + 1).padStart(2, '0')}`;
+        const name = document.createElement('strong');
+        name.textContent = titleCase(folder.name);
+        const open = document.createElement('span');
+        open.textContent = 'Abrir galeria  ↗';
+        link.append(number, name, open);
+        grid.append(link);
+      });
+      message.textContent = `${events.length} ${events.length === 1 ? 'evento disponível' : 'eventos disponíveis'}.`;
+    } catch (error) {
+      message.textContent = error.message;
+    }
   }
 
   async function loadGallery() {
@@ -413,28 +385,24 @@
     $('emptyState').hidden = true;
     $('refreshBtn').disabled = true;
     try {
-      const config = getRepositoryConfig();
-      state.repo = config;
-      const eventTitle = humanizeSlug(config.eventSlug);
-      $('eventHeading').textContent = eventTitle;
-      document.title = `${eventTitle} — Arquivo`;
-      const path = apiPath(config.path);
-      const endpoint = `${apiBase}/repos/${encodeURIComponent(config.owner)}/${encodeURIComponent(config.repo)}/contents${path ? `/${path}` : ''}`;
-      const response = await githubFetch(endpoint);
-      const entries = await response.json();
-      if (!Array.isArray(entries)) throw new Error('A pasta configurada não é uma pasta do repositório.');
-      const files = entries.filter((entry) => entry.type === 'file' && imageExtensions.test(entry.name) && entry.download_url);
-      if (!files.length) {
-        state.photos = [];
-        state.index = 0;
-        render();
-        setEmptyMessage('Nenhuma imagem encontrada.', `Coloque as fotografias diretamente dentro da pasta ${config.eventSlug}/ na raiz do repositório galeria.`);
-        return;
-      }
-      const photos = await mapLimit(files, 4, async (item) => {
-        const info = await resolvePhotoDate(item, config);
-        return { name: item.name, path: item.path, sha: item.sha, url: item.download_url, date: info.date, dateSource: info.source };
-      });
+      const slug = eventSlugFromPath();
+      if (!slug) throw new Error('Evento não informado. Volte à página inicial da galeria e escolha um evento.');
+      const folders = await listChildren(CONFIG.rootFolderId, 'folders');
+      const eventFolder = folders.find((folder) => slugify(folder.name) === slugify(slug));
+      if (!eventFolder) throw new Error(`Não encontrei o evento “${slug}” dentro da pasta compartilhada galeria.`);
+      state.event = eventFolder;
+      const eventName = eventFolder.name;
+      $('eventHeading').textContent = titleCase(eventName);
+      document.title = `${eventName} — Arquivo`;
+      $('folderStatus').textContent = 'Buscando fotografias no Google Drive...';
+
+      const files = await listChildren(eventFolder.id, 'images');
+      const photos = files
+        .filter((file) => file.id && (file.mimeType?.startsWith('image/') || IMAGE_EXT.test(file.name)))
+        .map((file) => {
+          const info = photoDate(file);
+          return { ...file, ...info, ...mediaUrls(file) };
+        });
       photos.sort((a, b) => {
         if (a.date && b.date) return a.date - b.date || a.name.localeCompare(b.name, 'pt-BR', { numeric: true, sensitivity: 'base' });
         if (a.date) return -1;
@@ -443,14 +411,24 @@
       });
       state.photos = photos;
       state.index = 0;
-      state.folderName = `${config.owner}/${config.repo}${config.path ? `/${config.path}` : ''}`;
+      if (!photos.length) {
+        render();
+        setEmptyMessage('Nenhuma imagem encontrada.', `Coloque as fotografias diretamente dentro da pasta “${eventName}” no Google Drive.`);
+        $('folderStatus').textContent = eventName;
+        $('bottomFolder').textContent = eventName.toUpperCase();
+        return;
+      }
       render();
-      const unknown = photos.filter((photo) => !photo.date).length;
-      showToast(`${photos.length} ${photos.length === 1 ? 'imagem encontrada' : 'imagens encontradas'}${unknown ? ` · ${unknown} sem data identificável` : ''}.`);
+      const withoutDate = photos.filter((photo) => !photo.date).length;
+      $('folderStatus').innerHTML = `${photos.length} ${photos.length === 1 ? 'imagem carregada' : 'imagens carregadas'}<br>${escapeHtml(eventName)}`;
+      $('bottomFolder').textContent = eventName.toUpperCase();
+      showToast(`${photos.length} ${photos.length === 1 ? 'foto encontrada' : 'fotos encontradas'}${withoutDate ? ` · ${withoutDate} sem data` : ''}.`);
     } catch (error) {
       console.error(error);
-      setEmptyMessage('Não foi possível carregar a galeria.', error.message || 'Confira se a pasta do evento existe no repositório público galeria.');
-      $('folderStatus').textContent = 'Falha ao acessar o repositório';
+      state.photos = [];
+      render();
+      setEmptyMessage('Não foi possível carregar a galeria.', error.message || 'Confira o compartilhamento da pasta e a configuração da API.');
+      $('folderStatus').textContent = 'Falha ao acessar o Google Drive';
       $('bottomFolder').textContent = 'ERRO AO CARREGAR';
     } finally {
       state.loading = false;
@@ -474,27 +452,36 @@
     $('nextBtn').disabled = photos.length < 2;
     $('photoCount').textContent = `· ${photos.length} ${photos.length === 1 ? 'foto' : 'fotos'}`;
     $('totalCount').textContent = pad(photos.length);
-    $('folderStatus').innerHTML = hasPhotos
-      ? `${photos.length} ${photos.length === 1 ? 'imagem' : 'imagens'} carregadas<br>${escapeHtml(state.folderName)}`
-      : (state.folderName ? escapeHtml(state.folderName) : 'Conectando ao repositório');
-    $('bottomFolder').textContent = hasPhotos ? state.folderName.toUpperCase() : 'AGUARDANDO REPOSITÓRIO';
     $('progressBar').style.width = hasPhotos ? `${((state.index + 1) / photos.length) * 100}%` : '0%';
-    if (hasPhotos) {
-      $('stageImage').src = photo.url;
-      $('stageImage').alt = photo.name;
-      $('stageBackdrop').style.backgroundImage = `url("${photo.url}")`;
-      $('fileTitle').textContent = photo.name;
-      const sourceLabel = photo.dateSource === 'exif' ? 'data original (EXIF)'
-        : photo.dateSource === 'filename' ? 'data do nome do arquivo'
-        : photo.dateSource === 'commit' ? 'data do último commit no GitHub' : 'data não identificada';
-      $('fileDate').innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/></svg><span>${formatDate(photo.date)} · ${sourceLabel}</span>`;
-      $('currentCount').textContent = pad(state.index + 1);
+    if (!hasPhotos) {
+      $('filmstrip').replaceChildren();
+      return;
     }
-    renderThumbs();
-  }
 
-  function escapeHtml(value) {
-    return String(value).replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
+    const image = $('stageImage');
+    image.onerror = () => {
+      if (image.dataset.fallbackTried !== '1') {
+        image.dataset.fallbackTried = '1';
+        image.src = photo.fallback;
+      } else if (photo.thumb && image.src !== photo.thumb) {
+        image.src = photo.thumb;
+      } else {
+        showToast('O Drive não conseguiu exibir esta imagem. Confira se o arquivo é público.');
+      }
+    };
+    image.dataset.fallbackTried = '0';
+    image.src = photo.view;
+    image.alt = photo.name;
+    $('stageBackdrop').style.backgroundImage = `url("${photo.thumb}")`;
+    $('fileTitle').textContent = photo.name;
+    const sourceLabel = photo.source === 'exif' ? 'data original da foto (EXIF)'
+      : photo.source === 'filename' ? 'data identificada no nome do arquivo'
+      : photo.source === 'modified' ? 'data de modificação no Drive' : 'data não identificada';
+    $('fileDate').innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/></svg><span>${formatDate(photo.date)} · ${sourceLabel}</span>`;
+    $('currentCount').textContent = pad(state.index + 1);
+    $('folderStatus').innerHTML = `${photos.length} ${photos.length === 1 ? 'imagem carregada' : 'imagens carregadas'}<br>${escapeHtml(state.event?.name || '')}`;
+    $('bottomFolder').textContent = (state.event?.name || 'GALERIA').toUpperCase();
+    renderThumbs();
   }
 
   function renderThumbs() {
@@ -507,9 +494,10 @@
       button.title = `${photo.name} — ${formatDateShort(photo.date)}`;
       button.setAttribute('aria-label', `Abrir ${photo.name}`);
       const img = document.createElement('img');
-      img.src = photo.url;
+      img.src = photo.thumb;
       img.alt = '';
       img.loading = 'lazy';
+      img.onerror = () => { img.src = photo.view; };
       const number = document.createElement('span');
       number.className = 'thumb-index';
       number.textContent = pad(index + 1);
@@ -529,46 +517,42 @@
     state.index = (index + state.photos.length) % state.photos.length;
     render();
   }
+
   function next() { goTo(state.index + 1); }
   function previous() { goTo(state.index - 1); }
 
-  async function downloadCurrent() {
+  function downloadCurrent() {
     const photo = state.photos[state.index];
     if (!photo) return;
-    const button = $('downloadBtn');
-    button.disabled = true;
-    try {
-      const response = await fetch(photo.url);
-      if (!response.ok) throw new Error('Falha ao baixar a imagem.');
-      const blob = await response.blob();
-      const objectUrl = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = objectUrl;
-      link.download = photo.name;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
-    } catch (error) {
-      showToast('Não foi possível baixar a foto. Tente abrir a imagem em uma nova aba.');
-      window.open(photo.url, '_blank', 'noopener');
-    } finally {
-      button.disabled = false;
-    }
+    const link = document.createElement('a');
+    link.href = photo.download;
+    link.target = '_blank';
+    link.rel = 'noopener';
+    link.download = photo.name;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    showToast('Abrindo o download da fotografia no Google Drive.');
   }
 
-  $('refreshBtn').addEventListener('click', loadGallery);
-  $('emptyRefreshBtn').addEventListener('click', loadGallery);
-  $('prevBtn').addEventListener('click', previous);
-  $('nextBtn').addEventListener('click', next);
-  $('downloadBtn').addEventListener('click', downloadCurrent);
-  document.addEventListener('keydown', (event) => {
-    if (event.altKey || event.ctrlKey || event.metaKey || event.target.matches('input, textarea, select')) return;
-    if (event.key === 'ArrowRight') next();
-    if (event.key === 'ArrowLeft') previous();
-  });
-  loadGallery();
+  function startGallery() {
+    $('refreshBtn').addEventListener('click', loadGallery);
+    $('emptyRefreshBtn').addEventListener('click', loadGallery);
+    $('prevBtn').addEventListener('click', previous);
+    $('nextBtn').addEventListener('click', next);
+    $('downloadBtn').addEventListener('click', downloadCurrent);
+    document.addEventListener('keydown', (event) => {
+      if (event.altKey || event.ctrlKey || event.metaKey || /input|textarea|select/i.test(event.target?.tagName || '')) return;
+      if (event.key === 'ArrowRight') next();
+      if (event.key === 'ArrowLeft') previous();
+    });
+    loadGallery();
+  }
+
+  if ($('eventGrid')) loadEvents();
+  else if ($('stage')) startGallery();
 })();
+
 </script>
 </body>
 </html>
