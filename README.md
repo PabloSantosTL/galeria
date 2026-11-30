@@ -26,8 +26,9 @@ A pasta raiz precisa estar compartilhada como **Qualquer pessoa com o link — L
 ## Cache e carregamento
 
 - A lista de eventos e de fotos fica salva no navegador (localStorage). Na segunda visita a galeria abre na hora e atualiza em segundo plano; se algo mudou no Drive, a lista é refeita sem perder a foto atual.
+- As miniaturas e os arquivos originais já carregados ficam em um cache persistente no IndexedDB do navegador. Ao voltar à mesma galeria, o site reutiliza esses arquivos sem baixá-los novamente. O cache identifica alterações pela data de modificação do Drive e remove primeiro os arquivos menos usados quando ultrapassa aproximadamente 700 MB. O navegador ainda pode limpar dados do site por falta de espaço ou pelas configurações do usuário.
 - As fotos recebem uma miniatura pequena e borrada como placeholder; em seguida, a foto original é carregada diretamente, sem exibir uma versão intermediária. O placeholder usa o mesmo ajuste (cover ou contain) da foto final, preservando exatamente seu enquadramento e suas proporções. A foto atual e as vizinhas têm prioridade.
-- As imagens ficam no cache do próprio navegador.
+- O original da foto atual e das vizinhas é carregado como arquivo (Blob) e mantido temporariamente em memória; os demais originais não ficam acumulados.
 - Fotos com formato muito diferente da tela aparecem inteiras sobre um fundo borrado; as demais preenchem a tela.
 
 ## Publicação
@@ -57,4 +58,4 @@ O nome da pasta vira o slug da URL (acentos removidos, espaços convertidos em h
 
 ## Datas e downloads
 
-A galeria usa, nesta ordem: data de captura EXIF fornecida pelo Drive, data reconhecida no nome do arquivo e data de modificação do arquivo no Drive. A foto é exibida via link público do Drive; o botão de download abre o link de download do próprio Drive.
+A galeria usa, nesta ordem: data de captura EXIF fornecida pelo Drive, data reconhecida no nome do arquivo e data de modificação do arquivo no Drive. A foto original é carregada do Drive para o navegador. O botão de download só é habilitado depois que o arquivo original termina de carregar e baixa diretamente o Blob já recebido, sem fazer uma segunda requisição ao Drive.

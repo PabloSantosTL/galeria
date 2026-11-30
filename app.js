@@ -40,11 +40,124 @@
   }
 
   /* ---------- cache de listagens (localStorage) ---------- */
-  const CK = 'galeria:v2:';
+  const CK = 'galeria:v3:';
   function cget(key, max = 30 * 864e5) {
     try { const v = JSON.parse(localStorage.getItem(CK + key)); return v && Date.now() - v.t < max ? v : null; } catch (_) { return null; }
   }
   function cset(key, d) { try { localStorage.setItem(CK + key, JSON.stringify({ t: Date.now(), d })); } catch (_) {} }
+
+  /* ---------- cache persistente de imagens (IndexedDB) ---------- */
+  // Guarda miniaturas e originais no dispositivo entre visitas à página.
+  const IMAGE_DB = 'galeria-image-cache-v1';
+  const IMAGE_BLOBS = 'blobs';
+  const IMAGE_META = 'meta';
+  const IMAGE_CACHE_LIMIT = 700 * 1024 * 1024;
+  let imageDbPromise;
+
+  function openImageDb() {
+    if (!('indexedDB' in window)) return Promise.resolve(null);
+    if (!imageDbPromise) imageDbPromise = new Promise((resolve) => {
+      let request;
+      try { request = indexedDB.open(IMAGE_DB, 1); }
+      catch (_) { resolve(null); return; }
+      request.onupgradeneeded = () => {
+        const db = request.result;
+        if (!db.objectStoreNames.contains(IMAGE_BLOBS)) db.createObjectStore(IMAGE_BLOBS);
+        if (!db.objectStoreNames.contains(IMAGE_META)) db.createObjectStore(IMAGE_META, { keyPath: 'key' });
+      };
+      request.onsuccess = () => {
+        const db = request.result;
+        db.onversionchange = () => db.close();
+        resolve(db);
+      };
+      request.onerror = request.onblocked = () => resolve(null);
+    });
+    return imageDbPromise;
+  }
+  function idbRequest(request) {
+    return new Promise((resolve, reject) => {
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error || new Error('IndexedDB'));
+    });
+  }
+  function idbDone(tx) {
+    return new Promise((resolve, reject) => {
+      tx.oncomplete = resolve;
+      tx.onabort = tx.onerror = () => reject(tx.error || new Error('IndexedDB'));
+    });
+  }
+  function imageCacheKey(p, tier) { return `${p.id}:${tier === 2 ? 'original' : 'thumbnail'}`; }
+
+  async function getCachedImage(p, tier) {
+    try {
+      const db = await openImageDb();
+      if (!db) return null;
+      const key = imageCacheKey(p, tier);
+      const tx = db.transaction([IMAGE_META, IMAGE_BLOBS], 'readonly');
+      const done = idbDone(tx);
+      const metaReq = tx.objectStore(IMAGE_META).get(key);
+      const blobReq = tx.objectStore(IMAGE_BLOBS).get(key);
+      const [meta, blob] = await Promise.all([idbRequest(metaReq), idbRequest(blobReq)]);
+      await done;
+      if (!meta || !blob || typeof blob.size !== 'number') return null;
+      if ((meta.modifiedTime || '') !== (p.modifiedTime || '')) {
+        deleteCachedImage(key).catch(() => {});
+        return null;
+      }
+      // Atualiza o uso para que o cache elimine primeiro as imagens menos acessadas.
+      const touch = db.transaction(IMAGE_META, 'readwrite');
+      touch.objectStore(IMAGE_META).put({ ...meta, lastUsed: Date.now() });
+      idbDone(touch).catch(() => {});
+      return blob;
+    } catch (_) { return null; }
+  }
+  async function deleteCachedImage(key) {
+    const db = await openImageDb();
+    if (!db) return;
+    const tx = db.transaction([IMAGE_META, IMAGE_BLOBS], 'readwrite');
+    tx.objectStore(IMAGE_META).delete(key);
+    tx.objectStore(IMAGE_BLOBS).delete(key);
+    await idbDone(tx);
+  }
+  async function trimImageCache(db) {
+    try {
+      const tx = db.transaction([IMAGE_META, IMAGE_BLOBS], 'readwrite');
+      const metaStore = tx.objectStore(IMAGE_META);
+      const request = metaStore.getAll();
+      request.onsuccess = () => {
+        const records = request.result || [];
+        let total = records.reduce((sum, item) => sum + (item.size || 0), 0);
+        if (total <= IMAGE_CACHE_LIMIT) return;
+        records.sort((a, b) => (a.lastUsed || a.savedAt || 0) - (b.lastUsed || b.savedAt || 0));
+        for (const item of records) {
+          if (total <= IMAGE_CACHE_LIMIT) break;
+          metaStore.delete(item.key);
+          tx.objectStore(IMAGE_BLOBS).delete(item.key);
+          total -= item.size || 0;
+        }
+      };
+      await idbDone(tx);
+    } catch (_) {}
+  }
+  async function putCachedImage(p, tier, blob) {
+    try {
+      if (!blob || !blob.size || blob.size > IMAGE_CACHE_LIMIT) return;
+      const db = await openImageDb();
+      if (!db) return;
+      const key = imageCacheKey(p, tier), now = Date.now();
+      const tx = db.transaction([IMAGE_META, IMAGE_BLOBS], 'readwrite');
+      tx.objectStore(IMAGE_BLOBS).put(blob, key);
+      tx.objectStore(IMAGE_META).put({
+        key, id: p.id, tier, modifiedTime: p.modifiedTime || '',
+        size: blob.size, savedAt: now, lastUsed: now
+      });
+      await idbDone(tx);
+      await trimImageCache(db);
+    } catch (_) { /* O cache é opcional; a galeria continua funcionando sem ele. */ }
+  }
+  function requestPersistentStorage() {
+    try { navigator.storage?.persist?.().catch(() => {}); } catch (_) {}
+  }
 
   /* ---------- Google Drive ---------- */
   async function listChildren(parentId, kind, o = {}) {
@@ -106,13 +219,13 @@
       const m = f.imageMediaMetadata || {};
       let w = m.width || 0, h = m.height || 0;
       if (m.rotation % 2 === 1) [w, h] = [h, w];
-      return { id: f.id, name: f.name, ts: photoDate(f), w, h, tl: f.thumbnailLink || '' };
+      return { id: f.id, name: f.name, ts: photoDate(f), modifiedTime: f.modifiedTime || '', w, h, tl: f.thumbnailLink || '' };
     });
     photos.sort((a, b) => (a.ts && b.ts ? a.ts - b.ts || collate(a.name, b.name) : a.ts ? -1 : b.ts ? 1 : collate(a.name, b.name)));
     cset('ph:' + folder.id, photos);
     return photos;
   }
-  const sig = (list) => list.map((p) => `${p.id}|${p.name}|${p.ts}`).join(',');
+  const sig = (list) => list.map((p) => `${p.id}|${p.name}|${p.ts}|${p.modifiedTime}`).join(',');
 
   /* ---------- carregamento de imagens ---------- */
   // A miniatura serve apenas como fundo borrado; a foto principal é carregada no original.
@@ -123,12 +236,71 @@
       if (p.tl) u.push(p.tl.replace(/=[sw]\d+[^=]*$/i, '=w64'));
       return u;
     }
+    // Para a foto principal, prioriza o endpoint de mídia da API: ele entrega
+    // os bytes originais, que serão mantidos em memória para o download.
     return [
-      `https://drive.google.com/uc?export=view&id=${id}`,
       `${API}/files/${id}?alt=media&supportsAllDrives=true&key=${encodeURIComponent(CFG.apiKey)}`,
-      ...(p.tl ? [p.tl.replace(/=[a-z]\d+.*$/i, '=s0')] : []),
-      `https://drive.google.com/thumbnail?id=${id}&sz=w4096`
+      `https://drive.google.com/uc?export=view&id=${id}`
     ];
+  }
+  async function imageResultFromBlob(blob) {
+    const objectUrl = URL.createObjectURL(blob);
+    try {
+      const img = new Image();
+      img.decoding = 'async'; img.src = objectUrl;
+      if (img.decode) await img.decode();
+      else await new Promise((resolve, reject) => { img.onload = resolve; img.onerror = reject; });
+      return { img, url: objectUrl, blob, objectUrl };
+    } catch (error) {
+      URL.revokeObjectURL(objectUrl);
+      throw error;
+    }
+  }
+  async function loadOriginal(p) {
+    const cached = await getCachedImage(p, 2);
+    if (cached) {
+      try { return await imageResultFromBlob(cached); }
+      catch (_) { deleteCachedImage(imageCacheKey(p, 2)).catch(() => {}); }
+    }
+    let lastError;
+    for (const url of urlsFor(p, 2)) {
+      try {
+        const response = await fetch(url, { mode: 'cors', credentials: 'omit' });
+        if (!response.ok) throw new Error(`image ${response.status}`);
+        const blob = await response.blob();
+        if (!blob.size || /^(text\/|application\/(json|xml))/i.test(blob.type || '')) {
+          throw new Error('Resposta não é uma imagem.');
+        }
+        const [result] = await Promise.all([imageResultFromBlob(blob), putCachedImage(p, 2, blob)]);
+        return result;
+      } catch (error) {
+        lastError = error;
+        await sleep(300);
+      }
+    }
+    throw lastError || new Error('image');
+  }
+  async function loadThumbnail(p) {
+    const cached = await getCachedImage(p, 0);
+    if (cached) {
+      try { return await imageResultFromBlob(cached); }
+      catch (_) { deleteCachedImage(imageCacheKey(p, 0)).catch(() => {}); }
+    }
+    let lastError;
+    for (const url of urlsFor(p, 0)) {
+      try {
+        const response = await fetch(url, { mode: 'cors', credentials: 'omit' });
+        if (!response.ok) throw new Error(`thumbnail ${response.status}`);
+        const blob = await response.blob();
+        if (!blob.size || /^(text\/|application\/(json|xml))/i.test(blob.type || '')) throw new Error('Miniatura inválida.');
+        const [result] = await Promise.all([imageResultFromBlob(blob), putCachedImage(p, 0, blob)]);
+        return result;
+      } catch (error) { lastError = error; }
+    }
+    // Alguns endpoints de miniatura não permitem fetch por CORS. Nesse caso,
+    // mantém o carregamento normal da imagem, sem quebrar a galeria.
+    try { return await loadFirst(urlsFor(p, 0)); }
+    catch (_) { throw lastError || new Error('thumbnail'); }
   }
   async function loadFirst(urls) {
     for (let a = 0; a < urls.length; a++) {
@@ -149,8 +321,9 @@
 
   /* ---------- visualizador ---------- */
   const state = { photos: [], index: 0, event: null, loading: false, lastFetch: 0 };
-  const tierCache = new Map();   // id -> [t0, t1, t2], sobrevive a atualizações da lista
+  const tierCache = new Map();   // id + revisão -> [miniatura, t1, original], sobrevive a atualizações da lista
   const idx = new Map();         // id -> posição
+  const tierKey = (p) => `${p.id}:${p.modifiedTime || ''}`;
   const win = new Map();         // posição -> { el, t:[bool,bool,bool] } (só a foto atual e as vizinhas ficam no DOM)
   const pre = { tasks: [], flying: new Set(), active: 0, hq: 0 };
   const MAXC = 6, MAXHQ = 3;
@@ -178,7 +351,9 @@
         const x = pre.tasks[j];
         if (x.t === 2) {
           if (pre.hq >= MAXHQ) continue;
-          const photo = state.photos[idx.get(x.id)];
+          const k = idx.get(x.id);
+          const photo = state.photos[k];
+          if (k == null || !near(k, state.index, state.photos.length)) { pre.tasks.splice(j--, 1); continue; }
           if (photo && !photo.tiers[0] && !photo.fail[0]) continue;
         }
         const r = rank(x);
@@ -195,22 +370,66 @@
     const p = state.photos[idx.get(task.id)];
     try {
       if (p) {
-        const r = await loadFirst(urlsFor(p, task.t));
-        p.tiers[task.t] = task.t === 2 ? { url: r.url } : r;   // a alta fica só no cache do navegador, não na memória da página
+        const r = task.t === 2 ? await loadOriginal(p) : await loadThumbnail(p);
         const k = idx.get(task.id);
-        if (k != null) onTier(k, task.t);
+        if (task.t === 2 && (k == null || !near(k, state.index, state.photos.length))) {
+          URL.revokeObjectURL(r.objectUrl);
+        } else {
+          p.tiers[task.t] = r;
+          if (k != null) onTier(k, task.t);
+        }
       }
-    } catch (_) { if (p) p.fail[task.t] = true; }
+    } catch (_) {
+      if (p) p.fail[task.t] = true;
+      if (task.t === 2 && idx.get(task.id) === state.index) toast('Não foi possível preparar o download desta foto');
+    }
     finally { pre.active--; if (task.t === 2) pre.hq--; pre.flying.delete(key); pump(); }
   }
   function enqueue() {
     pre.tasks = [];
-    state.photos.forEach((p) => [0, 2].forEach((t) => { if (!p.tiers[t] && !pre.flying.has(`${p.id}:${t}`)) pre.tasks.push({ id: p.id, t }); }));
+    state.photos.forEach((p, k) => {
+      if (!p.tiers[0] && !pre.flying.has(`${p.id}:0`)) pre.tasks.push({ id: p.id, t: 0 });
+      if (near(k, state.index, state.photos.length) && !p.tiers[2] && !pre.flying.has(`${p.id}:2`)) pre.tasks.push({ id: p.id, t: 2 });
+    });
+    pump();
+  }
+  function syncDownloadButton() {
+    const p = state.photos[state.index];
+    const ready = Boolean(p?.tiers[2]?.blob);
+    const button = $('downloadBtn');
+    button.disabled = !ready;
+    button.title = ready ? 'Baixar foto' : 'Aguarde a imagem carregar em qualidade máxima';
+    button.setAttribute('aria-label', button.title);
+  }
+  function releaseDistantOriginals() {
+    const n = state.photos.length;
+    state.photos.forEach((p, k) => {
+      const full = p.tiers[2];
+      if (near(k, state.index, n) || !full?.objectUrl) return;
+      URL.revokeObjectURL(full.objectUrl);
+      p.tiers[2] = null;
+      const slide = win.get(k);
+      if (slide) {
+        slide.el.querySelectorAll('img.t2').forEach((img) => img.remove());
+        slide.t[2] = false;
+      }
+    });
+  }
+  function queueNearbyOriginals() {
+    const n = state.photos.length;
+    if (!n) return;
+    [state.index - 1, state.index, state.index + 1].forEach((k) => {
+      const i = (k + n) % n, p = state.photos[i];
+      if (p && !p.tiers[2] && !p.fail[2] && !pre.flying.has(`${p.id}:2`) && !pre.tasks.some((task) => task.id === p.id && task.t === 2)) {
+        pre.tasks.push({ id: p.id, t: 2 });
+      }
+    });
     pump();
   }
   function onTier(k, t) {
     if (t !== 1 && win.has(k)) addLayer(k, t, true);
     setCard(k);
+    if (t === 2 && k === state.index) syncDownloadButton();
   }
 
   function addLayer(k, t, animate) {
@@ -266,15 +485,17 @@
   function applyPhotos(list) {
     const curId = state.photos[state.index]?.id;
     state.photos = list.map((p) => {
-      if (!tierCache.has(p.id)) tierCache.set(p.id, [null, null, null]);
-      return { ...p, tiers: tierCache.get(p.id), fail: [false, false, false] };
+      const key = tierKey(p);
+      if (!tierCache.has(key)) tierCache.set(key, [null, null, null]);
+      return { ...p, tiers: tierCache.get(key), fail: [false, false, false] };
     });
     idx.clear(); state.photos.forEach((p, k) => idx.set(p.id, k));
     state.index = Math.max(0, state.photos.findIndex((p) => p.id === curId));
     win.forEach((s) => s.el.remove()); win.clear();
     const has = state.photos.length > 0;
-    $('copy').hidden = !has; $('dock').hidden = !has; $('downloadBtn').disabled = !has;
+    $('copy').hidden = !has; $('dock').hidden = !has;
     $('tot').textContent = pad(state.photos.length);
+    syncDownloadButton();
     buildCards();
     if (has) { go(state.index); enqueue(); }
   }
@@ -298,9 +519,10 @@
     activeCard?.classList.remove('on');
     activeCard = $('track').children[i] || null; activeCard?.classList.add('on');
     const c = $('copy'); c.classList.remove('in'); void c.offsetWidth; c.classList.add('in');
-    // se a foto atual ainda não tem a versão alta na fila, coloca
-    if (!p.tiers[2] && !p.fail[2] && !pre.flying.has(`${p.id}:2`) && !pre.tasks.some((x) => x.id === p.id && x.t === 2)) pre.tasks.push({ id: p.id, t: 2 });
-    pump();
+    // Mantém em memória somente o original da foto atual e das vizinhas.
+    syncDownloadButton();
+    releaseDistantOriginals();
+    queueNearbyOriginals();
   }
 
   async function loadGallery(manual) {
@@ -343,15 +565,17 @@
   }
   function download() {
     const p = state.photos[state.index];
-    if (!p) return;
+    const original = p?.tiers[2];
+    if (!original?.blob || !original.objectUrl) return;
     const a = document.createElement('a');
-    a.href = `https://drive.google.com/uc?export=download&id=${encodeURIComponent(p.id)}`;
-    a.target = '_blank'; a.rel = 'noopener'; a.download = p.name;
+    a.href = original.objectUrl;
+    a.download = p.name;
     document.body.append(a); a.click(); a.remove();
-    toast('Baixando foto');
+    toast('Download iniciado');
   }
 
   function startGallery() {
+    requestPersistentStorage();
     $('prev').addEventListener('click', () => go(state.index - 1));
     $('next').addEventListener('click', () => go(state.index + 1));
     $('downloadBtn').addEventListener('click', download);
