@@ -328,6 +328,7 @@
   const idx = new Map();         // id -> posição
   const tierKey = (p) => `${p.id}:${p.modifiedTime || ''}`;
   const win = new Map();         // posição -> { el, t:[bool,bool,bool] } (só a foto atual e as vizinhas ficam no DOM)
+  const originalsInMemory = new Set(); // evita percorrer toda a galeria a cada troca
   const pre = { tasks: [], flying: new Set(), active: 0, hq: 0 };
   const MAXC = 6, MAXHQ = 3;
   let activeCard = null;
@@ -374,6 +375,7 @@
           URL.revokeObjectURL(r.objectUrl);
         } else {
           p.tiers[task.t] = r;
+          if (task.t === 2 && k != null) originalsInMemory.add(k);
           if (k != null) onTier(k, task.t);
         }
       }
@@ -401,17 +403,18 @@
   }
   function releaseDistantOriginals() {
     const n = state.photos.length;
-    state.photos.forEach((p, k) => {
-      const full = p.tiers[2];
-      if (near(k, state.index, n) || !full?.objectUrl) return;
-      URL.revokeObjectURL(full.objectUrl);
-      p.tiers[2] = null;
+    for (const k of originalsInMemory) {
+      if (near(k, state.index, n)) continue;
+      const p = state.photos[k], full = p?.tiers[2];
+      if (full?.objectUrl) URL.revokeObjectURL(full.objectUrl);
+      if (p) p.tiers[2] = null;
       const slide = win.get(k);
       if (slide) {
         slide.el.querySelectorAll('img.t2').forEach((img) => img.remove());
         slide.t[2] = false;
       }
-    });
+      originalsInMemory.delete(k);
+    }
   }
   function queueNearbyOriginals() {
     const n = state.photos.length;
@@ -446,6 +449,21 @@
     img.src = r.url;
     if (img.complete && img.naturalWidth) img.onload();
     s.el.insertBefore(img, s.el.firstChild);
+  }
+
+  function fitSlideImage(slide, photo) {
+    const viewer = $('viewer');
+    const vw = viewer.clientWidth || document.documentElement.clientWidth || innerWidth;
+    const vh = viewer.clientHeight || document.documentElement.clientHeight || innerHeight;
+    if (!photo?.w || !photo?.h || !vw || !vh) {
+      slide.el.style.setProperty('--photo-width', '100%');
+      slide.el.style.setProperty('--photo-height', '100%');
+      return;
+    }
+    // Calcula o maior quadro que preserva a proporção e cabe inteiro na tela.
+    const scale = Math.min(vw / photo.w, vh / photo.h);
+    slide.el.style.setProperty('--photo-width', `${photo.w * scale}px`);
+    slide.el.style.setProperty('--photo-height', `${photo.h * scale}px`);
   }
 
   function onTier(k, t) {
@@ -483,7 +501,9 @@
     const el = document.createElement('div');
     el.className = 'bg';
     $('bgs').insertBefore(el, $('bgs').querySelector('.veil'));
-    win.set(k, { el, t: [false, false, false], ambient: null, ambientTier: -1, ambientUrl: '' });
+    const slide = { el, t: [false, false, false], ambient: null, ambientTier: -1, ambientUrl: '' };
+    win.set(k, slide);
+    fitSlideImage(slide, p);
     if (p.tiers[0]) addLayer(k, 0, false);
     const best = p.tiers[2] ? 2 : p.tiers[1] ? 1 : -1;
     if (best > 0) addLayer(k, best, false);
@@ -523,7 +543,7 @@
       if (!tierCache.has(key)) tierCache.set(key, [null, null, null]);
       return { ...p, tiers: tierCache.get(key), fail: [false, false, false] };
     });
-    idx.clear(); state.photos.forEach((p, k) => idx.set(p.id, k));
+    idx.clear(); originalsInMemory.clear(); state.photos.forEach((p, k) => { idx.set(p.id, k); if (p.tiers[2]?.objectUrl) originalsInMemory.add(k); });
     state.index = Math.max(0, state.photos.findIndex((p) => p.id === curId));
     win.forEach((s) => s.el.remove()); win.clear();
     const has = state.photos.length > 0;
@@ -639,6 +659,13 @@
       const rect = v.getBoundingClientRect();
       go(state.index + (e.clientX < rect.left + rect.width / 2 ? -1 : 1));
     });
+    let resizeTimer;
+    const refitSlides = () => {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => win.forEach((slide, k) => fitSlideImage(slide, state.photos[k])), 80);
+    };
+    addEventListener('resize', refitSlides);
+    window.visualViewport?.addEventListener('resize', refitSlides);
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden && state.photos.length && Date.now() - state.lastFetch > 12e4) loadGallery(true);
     });
