@@ -114,15 +114,21 @@
   }
   const sig = (list) => list.map((p) => `${p.id}|${p.name}|${p.ts}`).join(',');
 
-  /* ---------- carregamento progressivo de imagens ---------- */
-  // 3 níveis: 0 = miniatura minúscula (borrada), 1 = média, 2 = alta.
-  const TIER_W = [64, 480, 1920];
+  /* ---------- carregamento de imagens ---------- */
+  // A miniatura serve apenas como fundo borrado; a foto principal é carregada no original.
   function urlsFor(p, t) {
-    const id = encodeURIComponent(p.id), w = TIER_W[t];
-    const u = [`https://drive.google.com/thumbnail?id=${id}&sz=w${w}`];
-    if (p.tl) u.push(p.tl.replace(/=[sw]\d+[^=]*$/i, `=w${w}`));
-    if (t === 2) u.push(`https://drive.google.com/uc?export=view&id=${id}`, `${API}/files/${id}?alt=media&key=${encodeURIComponent(CFG.apiKey)}`);
-    return u;
+    const id = encodeURIComponent(p.id);
+    if (t === 0) {
+      const u = [`https://drive.google.com/thumbnail?id=${id}&sz=w64`];
+      if (p.tl) u.push(p.tl.replace(/=[sw]\d+[^=]*$/i, '=w64'));
+      return u;
+    }
+    return [
+      `https://drive.google.com/uc?export=view&id=${id}`,
+      `${API}/files/${id}?alt=media&supportsAllDrives=true&key=${encodeURIComponent(CFG.apiKey)}`,
+      ...(p.tl ? [p.tl.replace(/=[a-z]\d+.*$/i, '=s0')] : []),
+      `https://drive.google.com/thumbnail?id=${id}&sz=w4096`
+    ];
   }
   async function loadFirst(urls) {
     for (let a = 0; a < urls.length; a++) {
@@ -162,15 +168,19 @@
     if (k == null) return null;
     const n = state.photos.length;
     const d = Math.min(Math.abs(k - state.index), n - Math.abs(k - state.index));
-    // nível 0 de todas primeiro; depois atual e vizinhas até a alta; depois o resto, nível a nível
-    return task.t === 0 ? d * 0.001 : d <= 2 ? 10 + d * 10 + task.t : 1000 + task.t * 10000 + d;
+    // Miniaturas primeiro; depois o original da foto atual e das vizinhas.
+    return task.t === 0 ? d * 0.001 : d <= 2 ? 10 + d * 10 : 1000 + d;
   }
   function pump() {
     while (pre.active < MAXC && pre.tasks.length) {
       let bi = -1, br = Infinity;
       for (let j = 0; j < pre.tasks.length; j++) {
         const x = pre.tasks[j];
-        if (x.t === 2 && pre.hq >= MAXHQ) continue;
+        if (x.t === 2) {
+          if (pre.hq >= MAXHQ) continue;
+          const photo = state.photos[idx.get(x.id)];
+          if (photo && !photo.tiers[0] && !photo.fail[0]) continue;
+        }
         const r = rank(x);
         if (r === null) { pre.tasks.splice(j--, 1); continue; }
         if (r < br) { br = r; bi = j; }
@@ -195,12 +205,12 @@
   }
   function enqueue() {
     pre.tasks = [];
-    state.photos.forEach((p) => [0, 1, 2].forEach((t) => { if (!p.tiers[t] && !pre.flying.has(`${p.id}:${t}`)) pre.tasks.push({ id: p.id, t }); }));
+    state.photos.forEach((p) => [0, 2].forEach((t) => { if (!p.tiers[t] && !pre.flying.has(`${p.id}:${t}`)) pre.tasks.push({ id: p.id, t }); }));
     pump();
   }
   function onTier(k, t) {
-    if (win.has(k)) addLayer(k, t, true);
-    if (t <= 1) setCard(k);
+    if (t !== 1 && win.has(k)) addLayer(k, t, true);
+    setCard(k);
   }
 
   function addLayer(k, t, animate) {
@@ -212,7 +222,7 @@
     s.el.appendChild(img);
     if (!animate) { img.classList.add('in', 'now'); return; }
     reveal(img);
-    if (t === 2) setTimeout(() => s.el.querySelectorAll('img.t1').forEach((e) => e.remove()), 900);
+    if (t === 2) setTimeout(() => s.el.querySelectorAll('img.t0,img.t1').forEach((e) => e.remove()), 900);
   }
   function ensureSlide(k) {
     if (win.has(k)) return;
@@ -234,7 +244,7 @@
   }
   function setCard(k) {
     const im = $('track').children[k]?.firstChild, p = state.photos[k];
-    const r = p && (p.tiers[1] || p.tiers[0]);
+    const r = p && (p.tiers[2] || p.tiers[0]);
     if (im && r && im.dataset.u !== r.url) { im.dataset.u = r.url; im.src = r.url; }
   }
   function buildCards() {
@@ -353,14 +363,23 @@
       if (e.key === 'Home') go(0);
       if (e.key === 'End') go(-1);
     });
-    let x0 = null, y0 = 0;
+    let x0 = null, y0 = 0, suppressTapUntil = 0;
     const v = $('viewer');
     v.addEventListener('touchstart', (e) => { x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; }, { passive: true });
     v.addEventListener('touchend', (e) => {
       if (x0 === null) return;
       const dx = e.changedTouches[0].clientX - x0, dy = e.changedTouches[0].clientY - y0;
-      if (Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy) * 1.4) go(state.index + (dx < 0 ? 1 : -1));
+      if (Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+        go(state.index + (dx < 0 ? 1 : -1));
+        suppressTapUntil = Date.now() + 500;
+      }
       x0 = null;
+    });
+    v.addEventListener('click', (e) => {
+      if (!matchMedia('(max-width:760px), (max-height:520px)').matches) return;
+      if (Date.now() < suppressTapUntil || e.target.closest('button,a,.dock,.dl')) return;
+      const rect = v.getBoundingClientRect();
+      go(state.index + (e.clientX < rect.left + rect.width / 2 ? -1 : 1));
     });
     let rt;
     addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(() => win.forEach((s, k) => s.el.classList.toggle('contain', isContain(state.photos[k]))), 150); });
