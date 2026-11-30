@@ -1,0 +1,423 @@
+(() => {
+  'use strict';
+  const CFG = window.GALERIA_CONFIG || {};
+  const API = 'https://www.googleapis.com/drive/v3';
+  const BASE = '/galeria';
+  const IMAGE_EXT = /\.(jpe?g|png|webp|gif|bmp|avif|tiff?)$/i;
+  const FOLDER_MIME = 'application/vnd.google-apps.folder';
+  const $ = (id) => document.getElementById(id);
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const pad = (v) => String(v).padStart(2, '0');
+  const disp = (name) => String(name).replace(/\.[a-z0-9]+$/i, '');
+  const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  const collate = (a, b) => a.localeCompare(b, 'pt-BR', { numeric: true, sensitivity: 'base' });
+
+  /* ---------- utilidades ---------- */
+  function slugify(v) {
+    return String(v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  }
+  function titleCase(slug) {
+    const minor = new Set(['da', 'de', 'do', 'das', 'dos', 'e']);
+    return String(slug || '').replace(/[-_]+/g, ' ').trim().split(/\s+/).map((w, i) => {
+      const l = w.toLocaleLowerCase('pt-BR');
+      return i && minor.has(l) ? l : l.charAt(0).toLocaleUpperCase('pt-BR') + l.slice(1);
+    }).join(' ');
+  }
+  function eventSlugFromPath() {
+    const path = decodeURIComponent(location.pathname).replace(/\/+$/, '');
+    if (path === BASE || path === `${BASE}/index.html` || !path.startsWith(`${BASE}/`)) return '';
+    return path.slice(BASE.length + 1).split('/').filter(Boolean)[0] || '';
+  }
+  function apiErrorMessage(status, payload) {
+    const m = payload?.error?.message || '';
+    const r = payload?.error?.errors?.[0]?.reason || '';
+    if (/API key not valid|keyInvalid/i.test(m + r)) return 'A chave da API é inválida. Confira o valor em config.js.';
+    if (/API_KEY_HTTP_REFERRER_BLOCKED|referer|referrer/i.test(m + r)) return 'O Google bloqueou esta chave por causa da restrição de site. Confira as restrições HTTP da chave.';
+    if (/accessNotConfigured|has not been used|disabled/i.test(m + r)) return 'A Google Drive API não está ativada no projeto associado a esta chave.';
+    if (status === 403) return 'Acesso negado. Confira se a pasta do Drive está compartilhada como “Qualquer pessoa com o link — Leitor” e se a chave permite a Google Drive API.';
+    if (status === 404) return 'A pasta não foi encontrada. Confira o ID da pasta raiz em config.js.';
+    return m || `O Google Drive respondeu com erro (${status}).`;
+  }
+
+  /* ---------- cache de listagens (localStorage) ---------- */
+  const CK = 'galeria:v2:';
+  function cget(key, max = 30 * 864e5) {
+    try { const v = JSON.parse(localStorage.getItem(CK + key)); return v && Date.now() - v.t < max ? v : null; } catch (_) { return null; }
+  }
+  function cset(key, d) { try { localStorage.setItem(CK + key, JSON.stringify({ t: Date.now(), d })); } catch (_) {} }
+
+  /* ---------- Google Drive ---------- */
+  async function listChildren(parentId, kind, o = {}) {
+    if (!CFG.apiKey || !CFG.rootFolderId) throw new Error('A configuração do Drive está incompleta. Confira o arquivo config.js.');
+    const files = [];
+    let pageToken = '';
+    do {
+      const q = [`'${parentId}' in parents`, 'trashed = false', kind === 'folders' ? `mimeType = '${FOLDER_MIME}'` : "mimeType contains 'image/'"];
+      const params = new URLSearchParams({
+        q: q.join(' and '), pageSize: String(o.pageSize || 1000), supportsAllDrives: 'true',
+        includeItemsFromAllDrives: 'true', orderBy: 'name_natural', fields: o.fields, key: CFG.apiKey
+      });
+      if (pageToken) params.set('pageToken', pageToken);
+      const res = await fetch(`${API}/files?${params}`);
+      let payload = {};
+      try { payload = await res.json(); } catch (_) {}
+      if (!res.ok) throw new Error(apiErrorMessage(res.status, payload));
+      files.push(...(payload.files || []));
+      pageToken = o.once ? '' : (payload.nextPageToken || '');
+    } while (pageToken);
+    return files;
+  }
+  async function fetchFolders() {
+    const fs = await listChildren(CFG.rootFolderId, 'folders', { fields: 'nextPageToken,files(id,name)' });
+    const list = fs.filter((f) => f.name && slugify(f.name)).map((f) => ({ id: f.id, name: f.name })).sort((a, b) => collate(a.name, b.name));
+    cset('folders', list);
+    return list;
+  }
+
+  function parseDate(v) {
+    if (!v) return null;
+    const t = String(v).trim();
+    const x = t.match(/^(\d{4}):(\d{2}):(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/);
+    const d = x ? new Date(+x[1], +x[2] - 1, +x[3], +x[4], +x[5], +x[6]) : new Date(t);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  function dateFromFilename(name) {
+    const m = String(name).match(/((?:19|20)\d{2})[-_.]?(\d{2})[-_.]?(\d{2})(?:[T _-]?(\d{2})[-_.]?(\d{2})[-_.]?(\d{2}))?/);
+    if (!m) return null;
+    const [, y, mo, d, h = '00', mi = '00', s = '00'] = m;
+    const date = new Date(+y, +mo - 1, +d, +h, +mi, +s);
+    return date.getFullYear() === +y && date.getMonth() === +mo - 1 && date.getDate() === +d ? date : null;
+  }
+  function photoDate(f) {
+    const e = parseDate(f.imageMediaMetadata?.time);
+    if (e) return e.getTime();
+    const n = dateFromFilename(f.name);
+    if (n) return n.getTime();
+    const m = parseDate(f.modifiedTime);
+    return m ? m.getTime() : null;
+  }
+  const formatDate = (ts) => ts ? new Intl.DateTimeFormat('pt-BR', { day: '2-digit', month: 'long', year: 'numeric' }).format(new Date(ts)) : 'Data não disponível';
+
+  async function fetchPhotos(folder) {
+    const files = await listChildren(folder.id, 'images', {
+      fields: 'nextPageToken,files(id,name,mimeType,modifiedTime,thumbnailLink,imageMediaMetadata(time,width,height,rotation))'
+    });
+    const photos = files.filter((f) => f.id && (f.mimeType?.startsWith('image/') || IMAGE_EXT.test(f.name))).map((f) => {
+      const m = f.imageMediaMetadata || {};
+      let w = m.width || 0, h = m.height || 0;
+      if (m.rotation % 2 === 1) [w, h] = [h, w];
+      return { id: f.id, name: f.name, ts: photoDate(f), w, h, tl: f.thumbnailLink || '' };
+    });
+    photos.sort((a, b) => (a.ts && b.ts ? a.ts - b.ts || collate(a.name, b.name) : a.ts ? -1 : b.ts ? 1 : collate(a.name, b.name)));
+    cset('ph:' + folder.id, photos);
+    return photos;
+  }
+  const sig = (list) => list.map((p) => `${p.id}|${p.name}|${p.ts}`).join(',');
+
+  /* ---------- carregamento progressivo de imagens ---------- */
+  // 3 níveis: 0 = miniatura minúscula (borrada), 1 = média, 2 = alta.
+  const TIER_W = [64, 480, 1920];
+  function urlsFor(p, t) {
+    const id = encodeURIComponent(p.id), w = TIER_W[t];
+    const u = [`https://drive.google.com/thumbnail?id=${id}&sz=w${w}`];
+    if (p.tl) u.push(p.tl.replace(/=[sw]\d+[^=]*$/i, `=w${w}`));
+    if (t === 2) u.push(`https://drive.google.com/uc?export=view&id=${id}`, `${API}/files/${id}?alt=media&key=${encodeURIComponent(CFG.apiKey)}`);
+    return u;
+  }
+  async function loadFirst(urls) {
+    for (let a = 0; a < urls.length; a++) {
+      for (let n = 0; n < (a === 0 ? 2 : 1); n++) {
+        try {
+          const img = new Image();
+          img.decoding = 'async';
+          img.src = urls[a];
+          if (img.decode) await img.decode();
+          else await new Promise((ok, no) => { img.onload = ok; img.onerror = no; });
+          return { img, url: urls[a] };
+        } catch (_) { await sleep(450); }
+      }
+    }
+    throw new Error('image');
+  }
+  function reveal(img) { (img.decode ? img.decode() : Promise.reject()).then(() => img.classList.add('in'), () => img.classList.add('in')); }
+
+  /* ---------- visualizador ---------- */
+  const state = { photos: [], index: 0, event: null, loading: false, lastFetch: 0 };
+  const tierCache = new Map();   // id -> [t0, t1, t2], sobrevive a atualizações da lista
+  const idx = new Map();         // id -> posição
+  const win = new Map();         // posição -> { el, t:[bool,bool,bool] } (só a foto atual e as vizinhas ficam no DOM)
+  const pre = { tasks: [], flying: new Set(), active: 0, hq: 0 };
+  const MAXC = 6, MAXHQ = 3;
+  let activeCard = null;
+
+  const isContain = (p) => {
+    if (!p.w || !p.h) return false;
+    const r = (p.w / p.h) / (innerWidth / innerHeight);
+    return r < 0.62 || r > 1.6;   // formato muito diferente da tela: mostra inteira, sobre o fundo borrado
+  };
+  const near = (a, b, n) => { const d = Math.abs(a - b); return Math.min(d, n - d) <= 1; };
+
+  function rank(task) {
+    const k = idx.get(task.id);
+    if (k == null) return null;
+    const n = state.photos.length;
+    const d = Math.min(Math.abs(k - state.index), n - Math.abs(k - state.index));
+    // nível 0 de todas primeiro; depois atual e vizinhas até a alta; depois o resto, nível a nível
+    return task.t === 0 ? d * 0.001 : d <= 2 ? 10 + d * 10 + task.t : 1000 + task.t * 10000 + d;
+  }
+  function pump() {
+    while (pre.active < MAXC && pre.tasks.length) {
+      let bi = -1, br = Infinity;
+      for (let j = 0; j < pre.tasks.length; j++) {
+        const x = pre.tasks[j];
+        if (x.t === 2 && pre.hq >= MAXHQ) continue;
+        const r = rank(x);
+        if (r === null) { pre.tasks.splice(j--, 1); continue; }
+        if (r < br) { br = r; bi = j; }
+      }
+      if (bi < 0) break;
+      run(pre.tasks.splice(bi, 1)[0]);
+    }
+  }
+  async function run(task) {
+    const key = `${task.id}:${task.t}`;
+    pre.flying.add(key); pre.active++; if (task.t === 2) pre.hq++;
+    const p = state.photos[idx.get(task.id)];
+    try {
+      if (p) {
+        const r = await loadFirst(urlsFor(p, task.t));
+        p.tiers[task.t] = task.t === 2 ? { url: r.url } : r;   // a alta fica só no cache do navegador, não na memória da página
+        const k = idx.get(task.id);
+        if (k != null) onTier(k, task.t);
+      }
+    } catch (_) { if (p) p.fail[task.t] = true; }
+    finally { pre.active--; if (task.t === 2) pre.hq--; pre.flying.delete(key); pump(); }
+  }
+  function enqueue() {
+    pre.tasks = [];
+    state.photos.forEach((p) => [0, 1, 2].forEach((t) => { if (!p.tiers[t] && !pre.flying.has(`${p.id}:${t}`)) pre.tasks.push({ id: p.id, t }); }));
+    pump();
+  }
+  function onTier(k, t) {
+    if (win.has(k)) addLayer(k, t, true);
+    if (t <= 1) setCard(k);
+  }
+
+  function addLayer(k, t, animate) {
+    const s = win.get(k), r = state.photos[k]?.tiers[t];
+    if (!s || !r || s.t[t] || s.t.some((v, j) => v && j > t)) return;
+    s.t[t] = true;
+    const img = document.createElement('img');
+    img.className = 't' + t; img.alt = ''; img.draggable = false; img.decoding = 'async'; img.src = r.url;
+    s.el.appendChild(img);
+    if (!animate) { img.classList.add('in', 'now'); return; }
+    reveal(img);
+    if (t === 2) setTimeout(() => s.el.querySelectorAll('img.t1').forEach((e) => e.remove()), 900);
+  }
+  function ensureSlide(k) {
+    if (win.has(k)) return;
+    const p = state.photos[k];
+    const el = document.createElement('div');
+    el.className = 'bg' + (isContain(p) ? ' contain' : '');
+    $('bgs').insertBefore(el, $('bgs').querySelector('.veil'));
+    win.set(k, { el, t: [false, false, false] });
+    if (p.tiers[0]) addLayer(k, 0, false);
+    const best = p.tiers[2] ? 2 : p.tiers[1] ? 1 : -1;
+    if (best > 0) addLayer(k, best, false);
+  }
+
+  function setState(mode, msg) {
+    const s = $('state');
+    s.classList.toggle('off', !mode);
+    s.dataset.mode = mode || '';
+    if (msg != null) $('stateMsg').textContent = msg;
+  }
+  function setCard(k) {
+    const im = $('track').children[k]?.firstChild, p = state.photos[k];
+    const r = p && (p.tiers[1] || p.tiers[0]);
+    if (im && r && im.dataset.u !== r.url) { im.dataset.u = r.url; im.src = r.url; }
+  }
+  function buildCards() {
+    const track = $('track');
+    track.replaceChildren();
+    state.photos.forEach((p, k) => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'card'; b.setAttribute('aria-label', `Abrir ${disp(p.name)}`);
+      const im = document.createElement('img'); im.alt = ''; im.decoding = 'async';
+      const sp = document.createElement('span'); sp.textContent = disp(p.name);
+      b.append(im, sp);
+      b.addEventListener('click', () => go(k));
+      track.append(b);
+      setCard(k);
+    });
+    activeCard = null;
+  }
+
+  function applyPhotos(list) {
+    const curId = state.photos[state.index]?.id;
+    state.photos = list.map((p) => {
+      if (!tierCache.has(p.id)) tierCache.set(p.id, [null, null, null]);
+      return { ...p, tiers: tierCache.get(p.id), fail: [false, false, false] };
+    });
+    idx.clear(); state.photos.forEach((p, k) => idx.set(p.id, k));
+    state.index = Math.max(0, state.photos.findIndex((p) => p.id === curId));
+    win.forEach((s) => s.el.remove()); win.clear();
+    const has = state.photos.length > 0;
+    $('copy').hidden = !has; $('dock').hidden = !has; $('downloadBtn').disabled = !has;
+    $('tot').textContent = pad(state.photos.length);
+    buildCards();
+    if (has) { go(state.index); enqueue(); }
+  }
+
+  function go(k) {
+    const n = state.photos.length;
+    if (!n) return;
+    const i = state.index = (k + n) % n, p = state.photos[i];
+    [i - 1, i, i + 1].forEach((j) => ensureSlide((j + n) % n));
+    win.forEach((s, j) => {
+      s.el.classList.toggle('on', j === i);
+      if (!near(j, i, n)) setTimeout(() => { if (win.get(j) === s && !near(j, state.index, n)) { s.el.remove(); win.delete(j); } }, 1100);
+    });
+    const long = disp(p.name).length > 14;
+    $('kick').textContent = titleCase(state.event?.name || '');
+    $('title').textContent = disp(p.name); $('title').classList.toggle('long', long);
+    $('date').textContent = formatDate(p.ts);
+    $('cur').textContent = pad(i + 1);
+    $('bar').style.width = `${((i + 1) / n) * 100}%`;
+    $('track').style.setProperty('--t', Math.max(0, Math.min(i, n - 3)));
+    activeCard?.classList.remove('on');
+    activeCard = $('track').children[i] || null; activeCard?.classList.add('on');
+    const c = $('copy'); c.classList.remove('in'); void c.offsetWidth; c.classList.add('in');
+    // se a foto atual ainda não tem a versão alta na fila, coloca
+    if (!p.tiers[2] && !p.fail[2] && !pre.flying.has(`${p.id}:2`) && !pre.tasks.some((x) => x.id === p.id && x.t === 2)) pre.tasks.push({ id: p.id, t: 2 });
+    pump();
+  }
+
+  async function loadGallery(manual) {
+    if (state.loading) return;
+    state.loading = true;
+    const had = state.photos.length > 0;
+    if (!had) setState('loading', 'Carregando');
+    try {
+      const slug = eventSlugFromPath();
+      if (!slug) throw new Error('Evento não informado. Abra o endereço de um evento, por exemplo /galeria/nome-da-pasta.');
+      const cf = cget('folders');
+      let folder = cf?.d.find((f) => slugify(f.name) === slugify(slug));
+      if (!folder) {
+        folder = (await fetchFolders()).find((f) => slugify(f.name) === slugify(slug));
+        if (!folder) throw new Error(`Não encontrei o evento “${slug}” dentro da pasta compartilhada.`);
+      } else if (Date.now() - cf.t > 6e5) fetchFolders().catch(() => {});
+      state.event = folder;
+      document.title = titleCase(folder.name);
+      const cached = cget('ph:' + folder.id);
+      if (cached && !had) applyPhotos(cached.d);                 // mostra na hora o que já conhecemos
+      if (!cached || manual || Date.now() - cached.t > 3e4) {     // e atualiza por baixo dos panos
+        try {
+          const fresh = await fetchPhotos(folder);
+          state.lastFetch = Date.now();
+          if (!state.photos.length || sig(fresh) !== sig(state.photos)) applyPhotos(fresh);
+        } catch (e) { if (!state.photos.length) throw e; }
+      }
+      if (!state.photos.length) setState('empty', `Nenhuma imagem encontrada. Coloque as fotografias diretamente dentro da pasta “${folder.name}” no Google Drive.`);
+      else setState(null);
+    } catch (err) {
+      console.error(err);
+      if (!state.photos.length) setState('error', err.message || 'Não foi possível carregar a galeria.');
+    } finally { state.loading = false; }
+  }
+
+  let toastTimer;
+  function toast(msg) {
+    const t = $('toast'); t.textContent = msg; t.classList.add('show');
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 3000);
+  }
+  function download() {
+    const p = state.photos[state.index];
+    if (!p) return;
+    const a = document.createElement('a');
+    a.href = `https://drive.google.com/uc?export=download&id=${encodeURIComponent(p.id)}`;
+    a.target = '_blank'; a.rel = 'noopener'; a.download = p.name;
+    document.body.append(a); a.click(); a.remove();
+    toast('Baixando foto');
+  }
+
+  function startGallery() {
+    $('prev').addEventListener('click', () => go(state.index - 1));
+    $('next').addEventListener('click', () => go(state.index + 1));
+    $('downloadBtn').addEventListener('click', download);
+    $('retry').addEventListener('click', () => loadGallery(true));
+    document.addEventListener('keydown', (e) => {
+      if (e.altKey || e.ctrlKey || e.metaKey) return;
+      if (e.key === 'ArrowRight') go(state.index + 1);
+      if (e.key === 'ArrowLeft') go(state.index - 1);
+      if (e.key === 'Home') go(0);
+      if (e.key === 'End') go(-1);
+    });
+    let x0 = null, y0 = 0;
+    const v = $('viewer');
+    v.addEventListener('touchstart', (e) => { x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; }, { passive: true });
+    v.addEventListener('touchend', (e) => {
+      if (x0 === null) return;
+      const dx = e.changedTouches[0].clientX - x0, dy = e.changedTouches[0].clientY - y0;
+      if (Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy) * 1.4) go(state.index + (dx < 0 ? 1 : -1));
+      x0 = null;
+    });
+    let rt;
+    addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(() => win.forEach((s, k) => s.el.classList.toggle('contain', isContain(state.photos[k]))), 150); });
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && state.photos.length && Date.now() - state.lastFetch > 12e4) loadGallery(true);
+    });
+    loadGallery();
+  }
+
+  /* ---------- lista de eventos ---------- */
+  const covQ = []; let covRun = 0;
+  async function coverId(f) {
+    const c = cget('cover:' + f.id, 864e5);
+    if (c) return c.d;
+    const r = await listChildren(f.id, 'images', { pageSize: 1, once: true, fields: 'files(id)' });
+    const id = r[0]?.id || '';
+    cset('cover:' + f.id, id);
+    return id;
+  }
+  async function progressive(el, id) {
+    for (const [t, w] of [[0, 64], [1, 640]]) {
+      try {
+        const r = await loadFirst([`https://drive.google.com/thumbnail?id=${encodeURIComponent(id)}&sz=w${w}`]);
+        const img = document.createElement('img');
+        img.className = 't' + t; img.alt = ''; img.src = r.url;
+        el.append(img); reveal(img);
+      } catch (_) { return; }
+    }
+  }
+  function pumpCovers() {
+    while (covRun < 3 && covQ.length) {
+      const { f, el } = covQ.shift(); covRun++;
+      coverId(f).then((id) => id && progressive(el, id)).catch(() => {}).finally(() => { covRun--; pumpCovers(); });
+    }
+  }
+  async function loadEvents() {
+    const grid = $('eventGrid'), msg = $('msg');
+    let shown = '';
+    const draw = (list) => {
+      const s = list.map((f) => f.id + f.name).join('|');
+      if (s === shown) return;
+      shown = s; grid.replaceChildren(); covQ.length = 0;
+      list.forEach((f) => {
+        const a = document.createElement('a');
+        a.className = 'ev'; a.href = `${BASE}/${encodeURIComponent(slugify(f.name))}`;
+        a.innerHTML = `<div class="cover"></div><span>${esc(titleCase(f.name))}<em>Abrir galeria</em></span>`;
+        grid.append(a); covQ.push({ f, el: a.firstChild });
+      });
+      msg.textContent = list.length ? '' : 'Nenhum evento encontrado. Crie uma subpasta dentro da pasta compartilhada “galeria” no Google Drive.';
+      pumpCovers();
+    };
+    const c = cget('folders');
+    if (c) draw(c.d); else msg.textContent = 'Carregando';
+    try { if (!c || Date.now() - c.t > 3e4) draw(await fetchFolders()); }
+    catch (e) { if (!c) msg.textContent = e.message; }
+  }
+
+  if ($('eventGrid')) loadEvents();
+  else if ($('viewer')) startGallery();
+})();
