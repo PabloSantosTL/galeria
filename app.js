@@ -53,6 +53,9 @@
   const IMAGE_META = 'meta';
   const IMAGE_CACHE_LIMIT = 700 * 1024 * 1024;
   let imageDbPromise;
+  let cacheTrimScheduled = false;
+  let cacheWritesSinceTrim = 0;
+  let lastCacheTrim = Date.now();
 
   function openImageDb() {
     if (!('indexedDB' in window)) return Promise.resolve(null);
@@ -152,8 +155,23 @@
         size: blob.size, savedAt: now, lastUsed: now
       });
       await idbDone(tx);
-      await trimImageCache(db);
+      scheduleImageCacheTrim(db);
     } catch (_) { /* O cache é opcional; a galeria continua funcionando sem ele. */ }
+  }
+  function scheduleImageCacheTrim(db) {
+    cacheWritesSinceTrim++;
+    if (cacheTrimScheduled || (cacheWritesSinceTrim < 8 && Date.now() - lastCacheTrim < 5 * 60 * 1000)) return;
+    cacheTrimScheduled = true;
+    cacheWritesSinceTrim = 0;
+    const run = () => {
+      cacheTrimScheduled = false;
+      lastCacheTrim = Date.now();
+      trimImageCache(db).catch(() => {});
+    };
+    // A limpeza do cache pode percorrer muitos registros; executa em período ocioso,
+    // nunca como parte do caminho crítico de exibição de uma fotografia.
+    if (typeof window.requestIdleCallback === 'function') window.requestIdleCallback(run, { timeout: 12000 });
+    else setTimeout(run, 4000);
   }
   function requestPersistentStorage() {
     try { navigator.storage?.persist?.().catch(() => {}); } catch (_) {}
@@ -243,59 +261,68 @@
       `https://drive.google.com/uc?export=view&id=${id}`
     ];
   }
-  async function imageResultFromBlob(blob) {
+  async function imageResultFromBlob(blob, signal) {
+    if (signal?.aborted) throw new DOMException('Carregamento cancelado', 'AbortError');
     const objectUrl = URL.createObjectURL(blob);
     try {
       const img = new Image();
       img.decoding = 'async'; img.src = objectUrl;
       if (img.decode) await img.decode();
       else await new Promise((resolve, reject) => { img.onload = resolve; img.onerror = reject; });
+      if (signal?.aborted) throw new DOMException('Carregamento cancelado', 'AbortError');
       return { img, url: objectUrl, blob, objectUrl };
     } catch (error) {
       URL.revokeObjectURL(objectUrl);
       throw error;
     }
   }
-  async function loadOriginal(p) {
+  async function loadOriginal(p, signal) {
+    if (signal?.aborted) throw new DOMException('Carregamento cancelado', 'AbortError');
     const cached = await getCachedImage(p, 2);
+    if (signal?.aborted) throw new DOMException('Carregamento cancelado', 'AbortError');
     if (cached) {
-      try { return await imageResultFromBlob(cached); }
-      catch (_) { deleteCachedImage(imageCacheKey(p, 2)).catch(() => {}); }
+      try { return await imageResultFromBlob(cached, signal); }
+      catch (error) { if (error?.name === 'AbortError') throw error; deleteCachedImage(imageCacheKey(p, 2)).catch(() => {}); }
     }
     let lastError;
     for (const url of urlsFor(p, 2)) {
       try {
-        const response = await fetch(url, { mode: 'cors', credentials: 'omit' });
+        const response = await fetch(url, { mode: 'cors', credentials: 'omit', signal });
         if (!response.ok) throw new Error(`image ${response.status}`);
         const blob = await response.blob();
         if (!blob.size || /^(text\/|application\/(json|xml))/i.test(blob.type || '')) {
           throw new Error('Resposta não é uma imagem.');
         }
-        const [result] = await Promise.all([imageResultFromBlob(blob), putCachedImage(p, 2, blob)]);
+        const result = await imageResultFromBlob(blob, signal);
+        putCachedImage(p, 2, blob).catch(() => {});
         return result;
       } catch (error) {
+        if (error?.name === 'AbortError') throw error;
         lastError = error;
         await sleep(300);
       }
     }
     throw lastError || new Error('image');
   }
-  async function loadThumbnail(p) {
+  async function loadThumbnail(p, signal) {
+    if (signal?.aborted) throw new DOMException('Carregamento cancelado', 'AbortError');
     const cached = await getCachedImage(p, 0);
+    if (signal?.aborted) throw new DOMException('Carregamento cancelado', 'AbortError');
     if (cached) {
-      try { return await imageResultFromBlob(cached); }
-      catch (_) { deleteCachedImage(imageCacheKey(p, 0)).catch(() => {}); }
+      try { return await imageResultFromBlob(cached, signal); }
+      catch (error) { if (error?.name === 'AbortError') throw error; deleteCachedImage(imageCacheKey(p, 0)).catch(() => {}); }
     }
     let lastError;
     for (const url of urlsFor(p, 0)) {
       try {
-        const response = await fetch(url, { mode: 'cors', credentials: 'omit' });
+        const response = await fetch(url, { mode: 'cors', credentials: 'omit', signal });
         if (!response.ok) throw new Error(`thumbnail ${response.status}`);
         const blob = await response.blob();
         if (!blob.size || /^(text\/|application\/(json|xml))/i.test(blob.type || '')) throw new Error('Miniatura inválida.');
-        const [result] = await Promise.all([imageResultFromBlob(blob), putCachedImage(p, 0, blob)]);
+        const result = await imageResultFromBlob(blob, signal);
+        putCachedImage(p, 0, blob).catch(() => {});
         return result;
-      } catch (error) { lastError = error; }
+      } catch (error) { if (error?.name === 'AbortError') throw error; lastError = error; }
     }
     // Alguns endpoints de miniatura não permitem fetch por CORS. Nesse caso,
     // mantém o carregamento normal da imagem, sem quebrar a galeria.
@@ -317,9 +344,11 @@
     }
     throw new Error('image');
   }
+  // Os loaders só entregam imagens já carregadas/decodificadas. Não chamar decode()
+  // novamente aqui: em fotos grandes isso duplica trabalho exatamente na navegação.
   function reveal(img) {
-    const decoded = img.decode ? img.decode().catch(() => {}) : Promise.resolve();
-    return decoded.then(() => img.classList.add('in'));
+    requestAnimationFrame(() => img.classList.add('in'));
+    return Promise.resolve();
   }
 
   /* ---------- visualizador ---------- */
@@ -329,34 +358,35 @@
   const tierKey = (p) => `${p.id}:${p.modifiedTime || ''}`;
   const win = new Map();         // posição -> { el, t:[bool,bool,bool] } (só a foto atual e as vizinhas ficam no DOM)
   const originalsInMemory = new Set(); // evita percorrer toda a galeria a cada troca
-  const pre = { tasks: [], flying: new Set(), active: 0, hq: 0 };
-  const MAXC = 6, MAXHQ = 3;
+  const pre = { tasks: [], flying: new Set(), controllers: new Map(), running: new Map(), active: 0, hq: 0 };
+  // No celular, decodificar vários originais simultaneamente causa picos de RAM/CPU.
+  // Um original por vez mantém a interface responsiva; no máximo três recursos próximos.
+  const MAXC = 3, MAXHQ = 1;
   let activeCard = null;
 
   const near = (a, b, n) => { const d = Math.abs(a - b); return Math.min(d, n - d) <= 1; };
 
   function rank(task) {
     const k = idx.get(task.id);
-    if (k == null) return null;
+    if (k == null) return Infinity;
     const n = state.photos.length;
     const d = Math.min(Math.abs(k - state.index), n - Math.abs(k - state.index));
-    // Miniaturas primeiro; depois o original da foto atual e das vizinhas.
-    return task.t === 0 ? d * 0.001 : d <= 2 ? 10 + d * 10 : 1000 + d;
+    // Prioriza a miniatura da foto atual; em seguida o original atual e o próximo.
+    if (task.t === 0) {
+      const thumbDistance = (k - state.index + n) % n;
+      return thumbDistance === 0 ? 0 : thumbDistance === 1 ? 0.1 : thumbDistance === 2 ? 0.2 : 0.3 + d;
+    }
+    const forward = (k - state.index + n) % n;
+    return 2 + (forward === 0 ? 0 : forward === 1 ? 4 : 100 + d);
   }
   function pump() {
     while (pre.active < MAXC && pre.tasks.length) {
       let bi = -1, br = Infinity;
       for (let j = 0; j < pre.tasks.length; j++) {
         const x = pre.tasks[j];
-        if (x.t === 2) {
-          if (pre.hq >= MAXHQ) continue;
-          const k = idx.get(x.id);
-          const photo = state.photos[k];
-          if (k == null || !near(k, state.index, state.photos.length)) { pre.tasks.splice(j--, 1); continue; }
-          if (photo && !photo.tiers[0] && !photo.fail[0]) continue;
-        }
+        if (x.t === 2 && pre.hq >= MAXHQ) continue;
         const r = rank(x);
-        if (r === null) { pre.tasks.splice(j--, 1); continue; }
+        if (!Number.isFinite(r)) { pre.tasks.splice(j--, 1); continue; }
         if (r < br) { br = r; bi = j; }
       }
       if (bi < 0) break;
@@ -365,32 +395,70 @@
   }
   async function run(task) {
     const key = `${task.id}:${task.t}`;
-    pre.flying.add(key); pre.active++; if (task.t === 2) pre.hq++;
+    const controller = new AbortController();
+    pre.flying.add(key); pre.controllers.set(key, controller); pre.running.set(key, task);
+    pre.active++; if (task.t === 2) pre.hq++;
     const p = state.photos[idx.get(task.id)];
     try {
       if (p) {
-        const r = task.t === 2 ? await loadOriginal(p) : await loadThumbnail(p);
+        const r = task.t === 2 ? await loadOriginal(p, controller.signal) : await loadThumbnail(p, controller.signal);
         const k = idx.get(task.id);
-        if (task.t === 2 && (k == null || !near(k, state.index, state.photos.length))) {
-          URL.revokeObjectURL(r.objectUrl);
+        if (controller.signal.aborted || k == null || !resourceIsNeeded(k, task.t)) {
+          if (r.objectUrl) URL.revokeObjectURL(r.objectUrl);
         } else {
           p.tiers[task.t] = r;
-          if (task.t === 2 && k != null) originalsInMemory.add(k);
-          if (k != null) onTier(k, task.t);
+          if (task.t === 2) originalsInMemory.add(k);
+          onTier(k, task.t);
         }
       }
-    } catch (_) {
-      if (p) p.fail[task.t] = true;
-      if (task.t === 2 && idx.get(task.id) === state.index) toast('Não foi possível preparar o download desta foto');
+    } catch (error) {
+      if (error?.name !== 'AbortError' && !controller.signal.aborted) {
+        if (p) p.fail[task.t] = true;
+        if (task.t === 2 && idx.get(task.id) === state.index) toast('Não foi possível preparar o download desta foto');
+      }
+    } finally {
+      pre.active--; if (task.t === 2) pre.hq--;
+      pre.flying.delete(key); pre.controllers.delete(key); pre.running.delete(key);
+      scheduleNearbyResources();
     }
-    finally { pre.active--; if (task.t === 2) pre.hq--; pre.flying.delete(key); pump(); }
   }
-  function enqueue() {
-    pre.tasks = [];
-    state.photos.forEach((p, k) => {
-      if (!p.tiers[0] && !pre.flying.has(`${p.id}:0`)) pre.tasks.push({ id: p.id, t: 0 });
-      if (near(k, state.index, state.photos.length) && !p.tiers[2] && !pre.flying.has(`${p.id}:2`)) pre.tasks.push({ id: p.id, t: 2 });
+  function resourceIsNeeded(k, tier) {
+    const n = state.photos.length;
+    const back = (state.index - 1 + n) % n;
+    const forward = (state.index + 1) % n;
+    const secondForward = (state.index + 2) % n;
+    if (tier === 0) return k === state.index || k === back || k === forward || k === secondForward;
+    return k === state.index || k === forward;
+  }
+  function scheduleNearbyResources() {
+    const n = state.photos.length;
+    if (!n) return;
+    // Só mantém uma janela pequena. Nunca agenda centenas de miniaturas do álbum.
+    pre.tasks = pre.tasks.filter((task) => {
+      const k = idx.get(task.id);
+      return k != null && resourceIsNeeded(k, task.t);
     });
+    for (const [key, task] of pre.running) {
+      const k = idx.get(task.id);
+      if (k == null || !resourceIsNeeded(k, task.t)) pre.controllers.get(key)?.abort();
+    }
+    const indices = [...new Set([
+      (state.index - 1 + n) % n,
+      state.index,
+      (state.index + 1) % n,
+      (state.index + 2) % n
+    ])];
+    for (const k of indices) {
+      const p = state.photos[k];
+      if (!p) continue;
+      if (!p.tiers[0] && !p.fail[0] && !pre.flying.has(`${p.id}:0`) && !pre.tasks.some((t) => t.id === p.id && t.t === 0)) {
+        pre.tasks.push({ id: p.id, t: 0 });
+      }
+      const forward = k === state.index || k === (state.index + 1) % n;
+      if (forward && !p.tiers[2] && !p.fail[2] && !pre.flying.has(`${p.id}:2`) && !pre.tasks.some((t) => t.id === p.id && t.t === 2)) {
+        pre.tasks.push({ id: p.id, t: 2 });
+      }
+    }
     pump();
   }
   function syncDownloadButton() {
@@ -416,17 +484,6 @@
       originalsInMemory.delete(k);
     }
   }
-  function queueNearbyOriginals() {
-    const n = state.photos.length;
-    if (!n) return;
-    [state.index - 1, state.index, state.index + 1].forEach((k) => {
-      const i = (k + n) % n, p = state.photos[i];
-      if (p && !p.tiers[2] && !p.fail[2] && !pre.flying.has(`${p.id}:2`) && !pre.tasks.some((task) => task.id === p.id && task.t === 2)) {
-        pre.tasks.push({ id: p.id, t: 2 });
-      }
-    });
-    pump();
-  }
   function updateAmbient(k) {
     const s = win.get(k), r = state.photos[k]?.tiers[0];
     if (!s || !r || s.ambientUrl === r.url) return;
@@ -442,7 +499,7 @@
       requestAnimationFrame(() => img.classList.add('in'));
       if (previous) {
         previous.classList.remove('in'); previous.classList.add('out');
-        setTimeout(() => previous.remove(), 1000);
+        setTimeout(() => previous.remove(), 240);
       }
     };
     img.onerror = () => img.remove();
@@ -479,8 +536,11 @@
     if (t === 0) updateAmbient(k);
     if (s.t[t] || s.t.some((v, j) => v && j > t)) return;
     s.t[t] = true;
-    const img = document.createElement('img');
-    img.className = 'photo t' + t; img.alt = ''; img.draggable = false; img.decoding = 'async'; img.src = r.url;
+    // Reutiliza o próprio elemento entregue pelo loader (já decodificado).
+    // Criar outro <img> com a mesma URL provoca uma segunda decodificação de fotos grandes.
+    const img = r.img || document.createElement('img');
+    img.className = 'photo t' + t; img.alt = ''; img.draggable = false; img.decoding = 'async';
+    if (!r.img) img.src = r.url;
     s.el.appendChild(img);
     if (!animate) {
       img.classList.add('in', 'now');
@@ -492,7 +552,7 @@
       const placeholder = s.el.querySelector('.photo.t0,.photo.t1');
       if (!placeholder) return;
       placeholder.classList.add('out');
-      setTimeout(() => placeholder.remove(), 1000);
+      setTimeout(() => placeholder.remove(), 240);
     });
   }
   function ensureSlide(k) {
@@ -517,7 +577,7 @@
   }
   function setCard(k) {
     const im = $('track').children[k]?.firstChild, p = state.photos[k];
-    const r = p && (p.tiers[2] || p.tiers[0]);
+    const r = p && p.tiers[0];
     if (im && r && im.dataset.u !== r.url) { im.dataset.u = r.url; im.src = r.url; }
   }
   function buildCards() {
@@ -538,6 +598,8 @@
 
   function applyPhotos(list) {
     const curId = state.photos[state.index]?.id;
+    pre.tasks = [];
+    pre.controllers.forEach((controller) => controller.abort());
     state.photos = list.map((p) => {
       const key = tierKey(p);
       if (!tierCache.has(key)) tierCache.set(key, [null, null, null]);
@@ -551,7 +613,7 @@
     $('tot').textContent = pad(state.photos.length);
     syncDownloadButton();
     buildCards();
-    if (has) { go(state.index); enqueue(); }
+    if (has) go(state.index);
   }
 
   function go(k) {
@@ -561,7 +623,7 @@
     [i - 1, i, i + 1].forEach((j) => ensureSlide((j + n) % n));
     win.forEach((s, j) => {
       s.el.classList.toggle('on', j === i);
-      if (!near(j, i, n)) setTimeout(() => { if (win.get(j) === s && !near(j, state.index, n)) { s.el.remove(); win.delete(j); } }, 1100);
+      if (!near(j, i, n)) setTimeout(() => { if (win.get(j) === s && !near(j, state.index, n)) { s.el.remove(); win.delete(j); } }, 240);
     });
     const long = disp(p.name).length > 14;
     $('kick').textContent = titleCase(state.event?.name || '');
@@ -572,11 +634,12 @@
     $('track').style.setProperty('--t', Math.max(0, Math.min(i, n - 3)));
     activeCard?.classList.remove('on');
     activeCard = $('track').children[i] || null; activeCard?.classList.add('on');
-    const c = $('copy'); c.classList.remove('in'); void c.offsetWidth; c.classList.add('in');
+    const c = $('copy'); c.classList.remove('in');
+    requestAnimationFrame(() => { if (state.index === i) c.classList.add('in'); });
     // Mantém em memória somente o original da foto atual e das vizinhas.
     syncDownloadButton();
     releaseDistantOriginals();
-    queueNearbyOriginals();
+    scheduleNearbyResources();
   }
 
   async function loadGallery(manual) {

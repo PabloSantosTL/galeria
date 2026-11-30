@@ -13,18 +13,18 @@ a{color:inherit;text-decoration:none}
 body.view{position:fixed;inset:0;width:100%;overflow:hidden}
 .viewer{position:absolute;inset:0;touch-action:pan-y;user-select:none;-webkit-user-select:none}
 .bgs{position:absolute;inset:0;background:#2a2a2a;overflow:hidden}
-.bg{position:absolute;inset:0;opacity:0;transform:scale(1.05);transition:opacity .28s ease,transform .28s ease;pointer-events:none;will-change:opacity,transform}
+.bg{position:absolute;inset:0;opacity:0;transform:scale(1.05);transition:opacity .18s ease;pointer-events:none}
 .bg.on{opacity:1;transform:none}
 /* Camada de fundo: uma miniatura independente, ampliada e muito desfocada. */
-.bg .ambient{position:absolute;inset:-8%;width:116%;height:116%;object-fit:cover;filter:blur(36px);transform:translateZ(0) scale(1.12);opacity:0;transition:opacity .28s ease;will-change:opacity;contain:paint;}
+.bg .ambient{position:absolute;inset:-8%;width:116%;height:116%;object-fit:cover;filter:blur(22px);transform:scale(1.08);opacity:0;transition:opacity .2s ease;}
 .bg .ambient.in{opacity:1}
 .bg .ambient.out{opacity:0}
 /* A foto recebe um quadro calculado pela proporção original e limitado à tela. */
-.bg .photo{position:absolute;left:50%;top:50%;display:block;width:var(--photo-width,100%);height:var(--photo-height,100%);max-width:100vw;max-height:100vh;max-height:100dvh;object-fit:contain;object-position:center;transform:translate(-50%,-50%);opacity:0;transition:opacity .28s ease;will-change:opacity;}
+.bg .photo{position:absolute;left:50%;top:50%;display:block;width:var(--photo-width,100%);height:var(--photo-height,100%);max-width:100vw;max-height:100vh;max-height:100dvh;object-fit:contain;object-position:center;transform:translate(-50%,-50%);opacity:0;transition:opacity .18s ease;}
 .bg .photo.in{opacity:1}
 .bg .photo.now{transition:none}
 /* A miniatura usa exatamente o mesmo quadro da foto original e sai em fade. */
-.bg .photo.t0{z-index:2;filter:blur(10px);transform:translate(-50%,-50%) scale(1.006);opacity:1;transition:opacity .28s ease;}
+.bg .photo.t0{z-index:2;filter:blur(7px);transform:translate(-50%,-50%);opacity:1;transition:opacity .2s ease;}
 .bg .photo.t0.in{opacity:1}
 .bg .photo.t0.out{opacity:0}
 .bg .photo.t2{z-index:1;filter:none}
